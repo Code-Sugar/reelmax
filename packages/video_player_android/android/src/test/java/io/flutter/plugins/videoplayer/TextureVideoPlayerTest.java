@@ -7,16 +7,21 @@ package io.flutter.plugins.videoplayer;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import static org.robolectric.Shadows.shadowOf;
 
+import android.graphics.SurfaceTexture;
+import android.os.Looper;
 import android.view.Surface;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.exoplayer.DecoderCounters;
 import androidx.media3.exoplayer.ExoPlayer;
 import io.flutter.plugins.videoplayer.texture.TextureVideoPlayer;
 import io.flutter.view.TextureRegistry;
+import java.util.concurrent.TimeUnit;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -65,6 +70,98 @@ public final class TextureVideoPlayerTest {
   private TextureVideoPlayer createVideoPlayer(VideoPlayerOptions options) {
     return new TextureVideoPlayer(
         mockEvents, mockProducer, fakeVideoAsset.getMediaItem(), options, () -> mockExoPlayer);
+  }
+
+  @Test
+  public void surfaceTextureOutputIsAttachedAndReleasedAfterPlayer() {
+    TextureRegistry.SurfaceTextureEntry entry = mock(TextureRegistry.SurfaceTextureEntry.class);
+    SurfaceTexture texture = new SurfaceTexture(0);
+    when(entry.surfaceTexture()).thenReturn(texture);
+    TextureVideoPlayer player =
+        new TextureVideoPlayer(
+            mockEvents,
+            entry,
+            fakeVideoAsset.getMediaItem(),
+            new VideoPlayerOptions(),
+            () -> mockExoPlayer);
+
+    InOrder order = inOrder(mockExoPlayer, entry);
+    order.verify(mockExoPlayer).setVideoSurface(notNull());
+    player.dispose();
+    order.verify(mockExoPlayer).release();
+    order.verify(entry).release();
+    texture.release();
+  }
+
+  @Test
+  public void surfaceProducerRecoversFrozenFramesOnlyWithAnAttachedSurface() {
+    TextureVideoPlayer player = createVideoPlayer(new VideoPlayerOptions());
+    DecoderCounters counters = new DecoderCounters();
+    counters.renderedOutputBufferCount = 42;
+    when(mockExoPlayer.getVideoDecoderCounters()).thenReturn(counters);
+    when(mockExoPlayer.isPlaying()).thenReturn(true);
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(1000L);
+    verify(mockExoPlayer, atLeastOnce()).addListener(listenerCaptor.capture());
+    for (Player.Listener listener : listenerCaptor.getAllValues()) {
+      listener.onIsPlayingChanged(true);
+    }
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    player.onSurfaceCleanup();
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(5000L);
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    verify(mockExoPlayer, never()).seekTo(anyLong());
+    player.onSurfaceAvailable();
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(8500L);
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    verify(mockExoPlayer).seekTo(5000L);
+    player.dispose();
+  }
+
+  @Test
+  public void stalledTextureReturnsToTheLastPlayingFrameOnlyOnce() {
+    TextureRegistry.SurfaceTextureEntry entry = mock(TextureRegistry.SurfaceTextureEntry.class);
+    SurfaceTexture texture = new SurfaceTexture(0);
+    when(entry.surfaceTexture()).thenReturn(texture);
+    DecoderCounters counters = new DecoderCounters();
+    counters.renderedOutputBufferCount = 20;
+    when(mockExoPlayer.getVideoDecoderCounters()).thenReturn(counters);
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(7000L);
+    when(mockExoPlayer.isPlaying()).thenReturn(true);
+    TextureVideoPlayer player =
+        new TextureVideoPlayer(
+            mockEvents,
+            entry,
+            fakeVideoAsset.getMediaItem(),
+            new VideoPlayerOptions(),
+            () -> mockExoPlayer);
+    verify(mockExoPlayer, atLeastOnce()).addListener(listenerCaptor.capture());
+    for (Player.Listener listener : listenerCaptor.getAllValues()) {
+      listener.onIsPlayingChanged(true);
+    }
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    // A user seek can advance the clock by seconds without an intervening frame.
+    for (Player.Listener listener : listenerCaptor.getAllValues()) {
+      listener.onPositionDiscontinuity(
+          mock(Player.PositionInfo.class),
+          mock(Player.PositionInfo.class),
+          Player.DISCONTINUITY_REASON_SEEK);
+    }
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(15000L);
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    verify(mockExoPlayer, never()).seekTo(anyLong());
+    counters.renderedOutputBufferCount++;
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(16000L);
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    verify(mockExoPlayer, never()).seekTo(anyLong());
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(19500L);
+    shadowOf(Looper.getMainLooper()).idleFor(7, TimeUnit.SECONDS);
+    verify(mockExoPlayer, times(1)).seekTo(16000L);
+    player.dispose();
+    clearInvocations(mockExoPlayer);
+    shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
+    verifyNoInteractions(mockExoPlayer);
+    texture.release();
   }
 
   @Test
@@ -129,11 +226,10 @@ public final class TextureVideoPlayerTest {
 
     // Pretend we have a video, and capture the registered event listener.
     when(mockExoPlayer.getVideoSize()).thenReturn(new VideoSize(300, 200));
-    verify(mockExoPlayer).addListener(listenerCaptor.capture());
-    Player.Listener listener = listenerCaptor.getValue();
-
-    // Trigger an event that would trigger onInitialized.
-    listener.onPlaybackStateChanged(Player.STATE_READY);
+    verify(mockExoPlayer, times(2)).addListener(listenerCaptor.capture());
+    for (Player.Listener listener : listenerCaptor.getAllValues()) {
+      listener.onPlaybackStateChanged(Player.STATE_READY);
+    }
     verify(mockEvents).onInitialized(anyInt(), anyInt(), anyLong(), anyInt());
 
     videoPlayer.dispose();
@@ -153,11 +249,10 @@ public final class TextureVideoPlayerTest {
     verify(mockProducer).setCallback(callbackCaptor.capture());
     TextureRegistry.SurfaceProducer.Callback producerLifecycle = callbackCaptor.getValue();
 
-    verify(mockExoPlayer).addListener(listenerCaptor.capture());
-    Player.Listener listener = listenerCaptor.getValue();
-
-    // Trigger ready state, which should trigger initialization.
-    listener.onPlaybackStateChanged(Player.STATE_READY);
+    verify(mockExoPlayer, times(2)).addListener(listenerCaptor.capture());
+    for (Player.Listener listener : listenerCaptor.getAllValues()) {
+      listener.onPlaybackStateChanged(Player.STATE_READY);
+    }
     verify(mockEvents).onInitialized(anyInt(), anyInt(), anyLong(), anyInt());
 
     // Trigger cleanup/available.

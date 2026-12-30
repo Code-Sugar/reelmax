@@ -38,7 +38,10 @@ dependencies:
   video_player: ^2.10.1
   http: ^1.5.0
   flutter_secure_storage: ^9.2.4
+  google_sign_in: ^7.2.0
   url_launcher: ^6.3.2
+  visibility_detector: ^0.4.0+2
+  pointycastle: ^4.0.0
 
 # Project-owned Android buffering policy for concurrent episode preloading.
 dependency_overrides:
@@ -55,6 +58,7 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^5.0.0
+  google_sign_in_platform_interface: ^3.1.0
   video_player_platform_interface: ^6.7.0
   integration_test:
     sdk: flutter
@@ -72,7 +76,16 @@ flutter:
   assets:
     - assets/
     - assets/icons/
+    - assets/fonts/Poppins-OFL.txt
   fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Poppins-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
     - family: Commissioner
       fonts:
         - asset: assets/fonts/Commissioner-Variable.ttf

@@ -39,6 +39,7 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
            videoEventStreamProvider ?? _productionVideoEventStreamProvider;
 
   final AndroidVideoPlayerApi _api;
+  ({bool enabled, Future<void> ready})? _mixOption;
   // A method to create VideoPlayerInstanceApi instances, which can be
   // overridden for testing.
   final VideoPlayerInstanceApi Function(int playerId) _playerApiProvider;
@@ -56,6 +57,7 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
 
   @override
   Future<void> init() {
+    _mixOption = null;
     return _api.initialize();
   }
 
@@ -222,7 +224,18 @@ class AndroidVideoPlayer extends VideoPlayerPlatform {
 
   @override
   Future<void> setMixWithOthers(bool mixWithOthers) {
-    return _api.setMixWithOthers(mixWithOthers);
+    // Android stores this option on the plugin, shared by all its players.
+    // Avoid a platform round trip before every texture creation.
+    final current = _mixOption;
+    if (current != null && current.enabled == mixWithOthers) {
+      return current.ready;
+    }
+    final ready = _api.setMixWithOthers(mixWithOthers);
+    _mixOption = (enabled: mixWithOthers, ready: ready);
+    return ready.onError<Object>((error, stack) {
+      if (identical(_mixOption?.ready, ready)) _mixOption = null;
+      Error.throwWithStackTrace(error, stack);
+    });
   }
 
   @override

@@ -101,6 +101,19 @@ public final class VideoPlayerTest {
   }
 
   @Test
+  public void resumeStartsAtRequestedPositionBeforePreparing() {
+    MediaItem item = VideoAsset.fromRemoteUrl(
+        "https://cdn/master.m3u8", VideoAsset.StreamingFormat.HTTP_LIVE,
+        java.util.Collections.singletonMap("X-ReelMax-Start-Ms", "100432"), null).getMediaItem();
+    VideoPlayer player = new TestVideoPlayer(
+        mockEvents, item, new VideoPlayerOptions(), null, () -> mockExoPlayer);
+    org.mockito.InOrder order = inOrder(mockExoPlayer);
+    order.verify(mockExoPlayer).setMediaItem(item, 100432L);
+    order.verify(mockExoPlayer).prepare();
+    player.dispose();
+  }
+
+  @Test
   public void loadsAndPreparesProvidedMediaEnablesAudioFocusByDefault() {
     VideoPlayer videoPlayer = createVideoPlayer();
 

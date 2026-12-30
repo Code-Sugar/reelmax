@@ -51,6 +51,15 @@ public abstract class ExoPlayerEventListener implements Player.Listener {
 
   protected abstract void sendInitialized();
 
+  protected final void initializeOnce(boolean buffering) {
+    if (!isInitialized) {
+      isInitialized = true;
+      // prepare() may have entered BUFFERING before this listener was attached.
+      if (buffering) events.onPlaybackStateChanged(PlatformPlaybackState.BUFFERING);
+      sendInitialized();
+    }
+  }
+
   @Override
   public void onPlaybackStateChanged(final int playbackState) {
     PlatformPlaybackState platformState = PlatformPlaybackState.UNKNOWN;
@@ -60,10 +69,7 @@ public abstract class ExoPlayerEventListener implements Player.Listener {
         break;
       case Player.STATE_READY:
         platformState = PlatformPlaybackState.READY;
-        if (!isInitialized) {
-          isInitialized = true;
-          sendInitialized();
-        }
+        initializeOnce(false);
         break;
       case Player.STATE_ENDED:
         platformState = PlatformPlaybackState.ENDED;

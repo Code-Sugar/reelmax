@@ -44,7 +44,7 @@ class _LiveBubblesState extends State<LiveBubbles> {
         refresh();
       }
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (mounted) setState(() => error = englishApiMessage('$e'));
     } finally {
       if (mounted) setState(() => busy = false);
     }

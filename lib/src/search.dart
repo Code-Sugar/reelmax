@@ -125,7 +125,7 @@ class _SearchPageState extends State<SearchPage> {
                           ),
                           if (query.text.isNotEmpty)
                             Pressable(
-                              label: '清空搜索',
+                              label: 'Clear search',
                               onTap: () {
                                 query.clear();
                                 setState(() {});
@@ -155,13 +155,13 @@ class _SearchPageState extends State<SearchPage> {
                 Text(
                   query.text.isEmpty
                       ? tr(context, 'Trending')
-                      : '“${query.text}” 的结果',
+                      : 'Results for “${query.text}”',
                   style: type(21, weight: 700, spacing: -.525, height: 1.5),
                 ),
                 const SizedBox(height: 12),
                 for (var i = 0; i < results.length; i++)
                   Pressable(
-                    label: '打开 ${results[i].title}',
+                    label: 'Open ${results[i].title}',
                     onTap: () => widget.openDetail(results[i]),
                     child: Container(
                       padding: const EdgeInsets.symmetric(

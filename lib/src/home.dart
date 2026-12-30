@@ -15,6 +15,9 @@ class HomePage extends StatefulWidget {
     required this.active,
     required this.openSearch,
     this.items,
+    this.onFeatureVisible,
+    this.resolveSource,
+    this.onLoginRequired,
     this.selectedFilter,
     this.onFilter,
     this.filters = const ['New', 'Top', 'Exclusive'],
@@ -23,6 +26,10 @@ class HomePage extends StatefulWidget {
   final bool active;
   final VoidCallback openSearch;
   final List<Feature>? items;
+  final ValueChanged<int>? onFeatureVisible;
+  final Future<Uri> Function(String source, Future<void> cancelled)?
+  resolveSource;
+  final VoidCallback? onLoginRequired;
   final String? selectedFilter;
   final ValueChanged<String>? onFilter;
   final List<String> filters;
@@ -35,7 +42,8 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   late final videos = HomeVideoPool()..addListener(refreshSwipe);
   String filter = 'New';
   int feature = 0;
-  bool collapsed = false, expanding = false;
+  int? visibleFeature;
+  bool anticipating = false, collapsed = false, expanding = false;
   double dockDrag = 0;
   late final swipe = VerticalSwipeController(
     vsync: this,
@@ -90,14 +98,33 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
       final nextWidth = (width * .2).clamp(72.0, 82.0);
       if (features.isEmpty) return const SizedBox.expand();
       feature = feature.clamp(0, features.length - 1);
+      if (!widget.active) {
+        visibleFeature = null;
+      } else if (visibleFeature != feature && widget.onFeatureVisible != null) {
+        final index = feature;
+        visibleFeature = index;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && widget.active && feature == index) {
+            widget.onFeatureVisible?.call(index);
+          }
+        });
+      }
       final next = features[(feature + 1) % features.length];
+      final previous = features[(feature - 1) % features.length].video;
       final incoming = (feature + swipe.direction) % features.length;
+      videos.resolveSource = widget.resolveSource;
+      videos.onLoginRequired = widget.onLoginRequired;
       videos.configure(
         widget.active
             ? [
                 features[feature].video,
                 next.video,
-                features[(feature - 1) % features.length].video,
+                // Backward swipes only become available when Next collapses.
+                if (collapsed ||
+                    anticipating ||
+                    dockDrag > 0 ||
+                    videos.controllerFor(previous) != null)
+                  previous,
               ]
             : [],
         widget.active
@@ -107,6 +134,8 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                 if (swipe.active) features[incoming].video,
               }
             : {},
+        releaseDelay: pageEnterMotion,
+        stagger: !collapsed && !expanding && !swipe.active,
       );
       return GestureDetector(
         key: const ValueKey('home-swipe'),
@@ -143,11 +172,12 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                       fit: StackFit.expand,
                       children: [
                         PreviewVideo(
+                          fullscreen: true,
                           source: features[i].video,
                           poster: features[i].image,
                           controller: videos.controllerFor(features[i].video),
                         ),
-                        const _HeroShade(),
+                        _HeroShade(bottom: bottom),
                         AnimatedPositioned(
                           duration: motion,
                           curve: arrive,
@@ -168,7 +198,7 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
               ),
             Pressable(
               key: const ValueKey('hero-open'),
-              label: '打开 ${features[feature].title} 详情',
+              label: 'Open ${features[feature].title} details',
               onTap: () {
                 if (!swipe.active && !expanding) {
                   widget.openDetail(features[feature].detail);
@@ -190,7 +220,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                     left: 42,
                     child: Pressable(
                       key: const ValueKey('next-teaser'),
-                      label: collapsed ? '展开下一部作品卡片' : '展示下一部作品：${next.title}',
+                      label: collapsed
+                          ? 'Expand next card'
+                          : 'Show next: ${next.title}',
                       onTap: () => collapsed ? collapse(false) : showNext(),
                       onHorizontalDragUpdate: (d) => setState(
                         () => dockDrag = (dockDrag + d.delta.dx).clamp(
@@ -219,7 +251,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                                 right: 5,
                                 bottom: 5,
                                 child: Glass(
-                                  height: 22,
+                                  height: 20,
+                                  blur: 14,
+                                  borderOpacity: .23,
                                   child: Row(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
@@ -261,16 +295,29 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                   Positioned(
                     left: 0,
                     top: nextWidth / .58 / 2 - 16,
-                    child: CircleControl(
-                      key: ValueKey(
-                        collapsed ? 'next-expand' : 'next-collapse',
-                      ),
-                      onTap: () => collapse(!collapsed),
-                      size: 32,
-                      label: collapsed ? '从右侧展开 Next 卡片' : '将 Next 卡片收进右侧',
-                      child: Icon(
-                        collapsed ? Icons.chevron_left : Icons.chevron_right,
-                        size: 20,
+                    child: Listener(
+                      onPointerDown: collapsed
+                          ? null
+                          : (_) => setState(() => anticipating = true),
+                      onPointerUp: (_) {
+                        if (anticipating) setState(() => anticipating = false);
+                      },
+                      onPointerCancel: (_) {
+                        if (anticipating) setState(() => anticipating = false);
+                      },
+                      child: CircleControl(
+                        key: ValueKey(
+                          collapsed ? 'next-expand' : 'next-collapse',
+                        ),
+                        onTap: () => collapse(!collapsed),
+                        size: 32,
+                        label: collapsed
+                            ? 'Expand Next card'
+                            : 'Collapse Next card',
+                        child: Icon(
+                          collapsed ? Icons.chevron_left : Icons.chevron_right,
+                          size: 20,
+                        ),
                       ),
                     ),
                   ),
@@ -304,11 +351,12 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                           fit: StackFit.expand,
                           children: [
                             PreviewVideo(
+                              fullscreen: true,
                               source: next.video,
                               poster: next.image,
                               controller: videos.controllerFor(next.video),
                             ),
-                            const _HeroShade(),
+                            _HeroShade(bottom: bottom),
                             if (t > .65)
                               Positioned(
                                 left: 20,
@@ -334,7 +382,13 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                 children: [
                   Text(
                     'Reel Max',
-                    style: type(29, weight: 800, spacing: -1.305),
+                    style: type(
+                      24,
+                      weight: 800,
+                      slant: -8,
+                      spacing: -1.08,
+                      height: 29 / 24,
+                    ),
                   ),
                   const SizedBox(height: 16),
                   Padding(
@@ -372,8 +426,8 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                                         widget.onFilter?.call(name);
                                       },
                                       child: Glass(
-                                        variant: GlassVariant.filter,
-                                        height: width <= 370 ? 35 : 37,
+                                        variant: GlassVariant.homeFilter,
+                                        height: 36,
                                         active:
                                             (widget.selectedFilter ?? filter) ==
                                             name,
@@ -407,9 +461,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                         const SizedBox(width: 8),
                         CircleControl(
                           key: const ValueKey('home-search'),
-                          label: '搜索',
-                          variant: GlassVariant.filter,
-                          size: width <= 370 ? 35 : 37,
+                          label: 'Search',
+                          variant: GlassVariant.homeFilter,
+                          size: 36,
                           onTap: widget.openSearch,
                           child: const Glyph('search', size: 26),
                         ),
@@ -427,25 +481,35 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
 }
 
 class _HeroShade extends StatelessWidget {
-  const _HeroShade();
+  const _HeroShade({required this.bottom});
+  final double bottom;
   @override
-  Widget build(BuildContext context) => const IgnorePointer(
+  Widget build(BuildContext context) => IgnorePointer(
     child: DecoratedBox(
       decoration: BoxDecoration(
+        // Keep the copy readable without flattening the colors behind the bar.
         gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x2e030508), Color(0x00030406), Color(0xdb030406)],
-          stops: [.05, .42, 1],
-        ),
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment(.48, -.7),
-            radius: .6,
-            colors: [Color(0x3854b7c5), Colors.transparent],
-          ),
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: const [
+            Color(0x42000000),
+            Color(0x80000000),
+            Color(0x8c000000),
+            Colors.transparent,
+            Color(0x15000000),
+            Color(0x66000000),
+          ],
+          stops: [
+            0,
+            .13,
+            ((bottom + 70) / MediaQuery.sizeOf(context).height).clamp(.14, .45),
+            ((bottom + 230) / MediaQuery.sizeOf(context).height).clamp(
+              .46,
+              .67,
+            ),
+            .74,
+            1,
+          ],
         ),
       ),
     ),
@@ -469,9 +533,9 @@ class _HeroCopy extends StatelessWidget {
             color: const Color(0xffff453a),
             borderRadius: BorderRadius.circular(5),
           ),
-            child: Text(
-              // Some catalog entries have no genres yet; keep the tag legible.
-              feature.genre.trim().isEmpty ? 'Drama' : feature.genre,
+          child: Text(
+            // Some catalog entries have no genres yet; keep the tag legible.
+            feature.genre.trim().isEmpty ? 'Drama' : feature.genre,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: type(10, weight: 650, height: 1.2),
@@ -486,7 +550,7 @@ class _HeroCopy extends StatelessWidget {
         style: type(
           (width * .064).clamp(22, 26),
           weight: 900,
-          spacing: -.468,
+          height: 28 / 24,
           flare: 10,
           volume: 48,
         ),
@@ -496,23 +560,20 @@ class _HeroCopy extends StatelessWidget {
         feature.subtitle,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: type(12, height: 1.35, color: const Color(0xccffffff)),
+        style: poppins(14, height: 18 / 14, color: const Color(0xccffffff)),
       ),
       const SizedBox(height: 13),
       Glass(
-        variant: GlassVariant.play,
-        width: 152,
-        height: 48,
+        variant: GlassVariant.homePlay,
+        width: 146,
+        height: 46,
         active: true,
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Glyph('play-button'),
             const SizedBox(width: 7),
-            Text(
-              tr(context, 'Play'),
-              style: type(15, weight: 700, color: canvasColor),
-            ),
+            Text(tr(context, 'Play'), style: playLabel(16)),
           ],
         ),
       ),

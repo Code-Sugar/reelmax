@@ -39,9 +39,28 @@ void main() {
     }
     final current = pool.controllerFor(urls[11])!;
     await current.seekTo(const Duration(seconds: 7));
-    pool.configure([], {});
+    const delay = Duration(milliseconds: 320);
+    pool.configure([], {}, releaseDelay: delay);
+    await settle();
+    expect(platform.playing.values.where((value) => value), isEmpty);
+    expect(platform.events.length, 3);
+    await tester.pump(const Duration(milliseconds: 150));
+    pool.configure([urls[11], urls[12], urls[10]], {urls[11]});
+    await settle();
+    await tester.pump(delay);
+    expect(pool.controllerFor(urls[11]), same(current));
+    expect(current.value.isPlaying, isTrue);
+    expect(platform.events.length, 3);
+
+    pool.configure([], {}, releaseDelay: delay);
+    await settle();
+    await tester.pump(delay);
+    await settle();
+    expect(platform.events.length, 2);
+    await tester.pump(const Duration(milliseconds: 150));
     await settle();
     expect(platform.events, isEmpty);
+
     pool.configure([urls[11], urls[12], urls[10]], {urls[11]});
     await settle();
     expect(

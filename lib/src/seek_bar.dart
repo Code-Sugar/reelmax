@@ -5,9 +5,11 @@ class EpisodeSeekBar extends StatefulWidget {
   const EpisodeSeekBar({
     super.key,
     required this.controller,
+    required this.shouldResume,
     required this.onScrubbing,
   });
   final VideoPlayerController controller;
+  final bool Function() shouldResume;
   final ValueChanged<bool> onScrubbing;
   @override
   State<EpisodeSeekBar> createState() => _EpisodeSeekBarState();
@@ -15,7 +17,7 @@ class EpisodeSeekBar extends StatefulWidget {
 
 class _EpisodeSeekBarState extends State<EpisodeSeekBar> {
   double? fraction;
-  bool resume = false, finishing = false;
+  bool finishing = false;
   Future<void> pending = Future.value();
   Duration get target => Duration(
     milliseconds:
@@ -25,7 +27,6 @@ class _EpisodeSeekBarState extends State<EpisodeSeekBar> {
 
   void begin(double x, double width) {
     if (finishing) return;
-    resume = widget.controller.value.isPlaying;
     widget.onScrubbing(true);
     pending = widget.controller.pause();
     move(x, width);
@@ -44,7 +45,8 @@ class _EpisodeSeekBarState extends State<EpisodeSeekBar> {
     if (!mounted) return;
     await widget.controller.seekTo(position);
     if (!mounted) return;
-    if (resume) await widget.controller.play();
+    // isPlaying may already be false when a drag starts during buffering.
+    if (widget.shouldResume()) await widget.controller.play();
     if (!mounted) return;
     setState(() {
       fraction = null;

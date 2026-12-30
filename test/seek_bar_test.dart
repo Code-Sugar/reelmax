@@ -16,6 +16,7 @@ void main() {
       );
       await controller.initialize();
       await controller.play();
+      var shouldPlay = true;
       final changes = <bool>[];
       await tester.pumpWidget(
         MaterialApp(
@@ -25,6 +26,7 @@ void main() {
                 width: 300,
                 child: EpisodeSeekBar(
                   controller: controller,
+                  shouldResume: () => shouldPlay,
                   onScrubbing: changes.add,
                 ),
               ),
@@ -33,7 +35,21 @@ void main() {
         ),
       );
       for (final wasPlaying in [true, false]) {
+        shouldPlay = wasPlaying;
         wasPlaying ? await controller.play() : await controller.pause();
+        if (wasPlaying) {
+          platform.events[0]!.add(
+            VideoEvent(eventType: VideoEventType.bufferingStart),
+          );
+          platform.events[0]!.add(
+            VideoEvent(
+              eventType: VideoEventType.isPlayingStateUpdate,
+              isPlaying: false,
+            ),
+          );
+          await tester.pump();
+          expect(controller.value.isPlaying, isFalse);
+        }
         await controller.seekTo(const Duration(seconds: 5));
         final bar = find.byKey(const ValueKey('episode-seek-bar'));
         final left = tester.getTopLeft(bar);

@@ -1,4 +1,4 @@
-import 'package:reelmax/src/home.dart';
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
@@ -6,15 +6,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:reelmax/src/app.dart';
 import 'package:reelmax/src/design.dart';
+import 'package:reelmax/src/detail.dart' show reelRoute;
+import 'package:reelmax/src/home.dart';
 import 'package:reelmax/src/data.dart';
 import 'package:reelmax/src/media.dart';
 import 'package:reelmax/src/player_panels.dart';
 import 'package:reelmax/src/account_state.dart';
+import 'package:reelmax/src/account_ui.dart' show AccountRow;
+import 'package:reelmax/src/api.dart';
+import 'package:reelmax/src/live_account.dart';
+import 'package:reelmax/src/live_store.dart';
 import 'package:reelmax/src/profile.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'api_test.dart' show MemorySessionStorage, response;
 import 'support/fake_video.dart';
+import 'support/poppins.dart';
 
 // Screenshot comparisons need the same soft shadows as the running app.
 class _VisualTestBinding extends AutomatedTestWidgetsFlutterBinding {
@@ -29,24 +38,29 @@ void main() {
     video = FakeVideoPlatform();
     VideoPlayerPlatform.instance = video;
   });
-  Future<void> mount(
-    WidgetTester tester, {
-    Size size = const Size(390, 844),
-  }) async {
+  Future<void> prepareScreen(WidgetTester tester, Size size) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     addTearDown(() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
       debugDefaultTargetPlatformOverride = null;
     });
+    await loadPoppins();
     final loader = FontLoader('Commissioner')
       ..addFont(rootBundle.load('assets/fonts/Commissioner-Variable.ttf'));
     await loader.load();
     final icons = FontLoader('MaterialIcons')
       ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
     await icons.load();
+  }
+
+  Future<void> mount(
+    WidgetTester tester, {
+    Size size = const Size(390, 844),
+  }) async {
+    await prepareScreen(tester, size);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.pumpWidget(
       const RepaintBoundary(
         key: ValueKey('capture'),
@@ -71,14 +85,31 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> shot(WidgetTester tester, String name) async {
+  Future<void> settleControls(WidgetTester tester) async {
+    await tester.pump();
+    if (find
+        .byKey(const ValueKey('episode-playing-bars'))
+        .evaluate()
+        .isNotEmpty) {
+      // The current episode indicator loops while the sheet is open.
+      await tester.pump(const Duration(milliseconds: 600));
+    } else {
+      await tester.pumpAndSettle();
+    }
+  }
+
+  Future<void> shot(
+    WidgetTester tester,
+    String name, {
+    double pixelRatio = 1,
+  }) async {
     await tester.pump(const Duration(seconds: 2));
-    await tester.pumpAndSettle();
+    await settleControls(tester);
     final boundary = tester.renderObject<RenderRepaintBoundary>(
       find.byKey(const ValueKey('capture')),
     );
     await tester.runAsync(() async {
-      final picture = await boundary.toImage(pixelRatio: 1);
+      final picture = await boundary.toImage(pixelRatio: pixelRatio);
       final bytes = await picture.toByteData(format: ui.ImageByteFormat.png);
       final file = File('build/verification/$name.png');
       await file.parent.create(recursive: true);
@@ -89,14 +120,37 @@ void main() {
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await tester.tap(finder);
-    await tester.pumpAndSettle();
+    await settleControls(tester);
+  }
+
+  void checkAccountActions(WidgetTester tester, String prefix) {
+    final cancel = find.byKey(ValueKey('$prefix-cancel'));
+    final confirm = find.byKey(ValueKey('$prefix-confirm'));
+    final left = tester.getRect(cancel);
+    final right = tester.getRect(confirm);
+    expect(left.size, right.size);
+    expect(left.top, right.top);
+    expect(left.right, lessThan(right.left));
+    Glass surface(Finder action) => tester.widget<Glass>(
+      find.descendant(of: action, matching: find.byType(Glass)),
+    );
+    expect(surface(cancel).variant, GlassVariant.control);
+    expect(surface(confirm).variant, GlassVariant.play);
+    final label = find.descendant(of: confirm, matching: find.byType(Text));
+    expect(tester.widget<Text>(label).style!.color, canvasColor);
+    expect(tester.takeException(), isNull);
   }
 
   Future<void> accountTap(WidgetTester tester, String key) async {
     final target = find.byKey(ValueKey(key));
     await tester.ensureVisible(target);
-    await tester.pumpAndSettle();
+    await settleControls(tester);
     await tap(tester, target);
+  }
+
+  Future<void> signOut(WidgetTester tester) async {
+    await accountTap(tester, 'profile-sign-out');
+    await tap(tester, find.byKey(const ValueKey('profile-sign-out-confirm')));
   }
 
   Future<void> accountEnter(
@@ -115,6 +169,83 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('route texture cap preserves the native content scale', (
+    tester,
+  ) async {
+    const content = SizedBox(key: ValueKey('native-content'));
+    await tester.pumpWidget(
+      const MediaQuery(
+        data: MediaQueryData(devicePixelRatio: 3),
+        child: TransitionSnapshot(
+          routeSurface: true,
+          active: true,
+          child: content,
+        ),
+      ),
+    );
+    expect(
+      MediaQuery.devicePixelRatioOf(
+        tester.element(find.byType(SnapshotWidget)),
+      ),
+      2,
+    );
+    expect(
+      MediaQuery.devicePixelRatioOf(tester.element(find.byWidget(content))),
+      3,
+    );
+  });
+
+  testWidgets(
+    'glass resumes sampling once the loading background is replaced',
+    (tester) async {
+      for (final solid in [true, false]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SolidGlassBackground(
+              active: solid,
+              child: const Glass(child: SizedBox.square(dimension: 44)),
+            ),
+          ),
+        );
+        expect(
+          tester.widget<BackdropFilter>(find.byType(BackdropFilter)).enabled,
+          !solid,
+        );
+      }
+    },
+  );
+
+  testWidgets('idle detail still is released after the player covers it', (
+    tester,
+  ) async {
+    final nav = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: nav, home: const SizedBox()),
+    );
+    unawaited(
+      nav.currentState!.push(
+        reelRoute(const ColoredBox(color: Colors.black), detail: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+    unawaited(
+      nav.currentState!.push(
+        reelRoute(const ColoredBox(color: Colors.blue), player: true),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(find.byType(RawImage), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(RawImage, skipOffstage: false), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   Finder label(String text) =>
       find.byWidgetPredicate((w) => w is Pressable && w.label == text);
   Future<void> finish(WidgetTester tester) async {
@@ -122,6 +253,103 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     debugDefaultTargetPlatformOverride = null;
   }
+
+  testWidgets(
+    'tab capsule retargets from its current bounds without visiting skipped tabs',
+    (tester) async {
+      await mount(tester, size: const Size(360, 640));
+      Finder tab(int i) => find.byKey(ValueKey('tab-$i'));
+      Rect capsule() =>
+          tester.getRect(find.byKey(const ValueKey('tab-selection')));
+      bool frozen() => tester
+          .widget<TransitionSnapshot>(find.byType(TransitionSnapshot))
+          .active;
+      expect(frozen(), isFalse);
+      final initial = capsule();
+      await tester.tap(tab(3));
+      await tester.pump();
+      expect(tester.widget<Pressable>(tab(3)).selected, isTrue);
+      expect(
+        find.byKey(const ValueKey('category-scroll'), skipOffstage: false),
+        findsNothing,
+      );
+      await tester.pump(const Duration(milliseconds: 95));
+      expect(frozen(), isTrue);
+      final moving = capsule();
+      expect(
+        moving.width,
+        inInclusiveRange(initial.width * 1.1, initial.width * 1.121),
+      );
+      expect(moving.center.dx, greaterThan(initial.center.dx));
+      expect(
+        moving.right,
+        lessThanOrEqualTo(tester.getRect(tab(3)).right + .01),
+      );
+      await tester.tap(tab(0));
+      await tester.pump();
+      expect(capsule(), moving);
+      expect(frozen(), isFalse);
+      await tester.pump(pageEnterMotion);
+      expect(capsule(), initial);
+      await tester.tap(tab(0));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(capsule(), initial);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    'reaction starts at rest, pulses on activation and respects reduced motion',
+    (tester) async {
+      const icon = SizedBox.square(key: ValueKey('reaction'), dimension: 40);
+      Future<void> render(bool active, {bool reduced = false}) =>
+          tester.pumpWidget(
+            MediaQuery(
+              data: MediaQueryData(disableAnimations: reduced),
+              child: Center(
+                child: LikeFeedback(active: active, child: icon),
+              ),
+            ),
+          );
+      double width() =>
+          tester.getRect(find.byKey(const ValueKey('reaction'))).width;
+      await render(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(width(), closeTo(40, .01));
+      await render(false);
+      await tester.pumpAndSettle();
+      await render(true);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(width(), greaterThan(42));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(width(), closeTo(40, .01));
+      await render(false, reduced: true);
+      await render(true, reduced: true);
+      expect(find.byType(CustomPaint), findsNothing);
+      expect(width(), 40);
+    },
+  );
+
+  testWidgets('reduced motion switches tab and page immediately', (
+    tester,
+  ) async {
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+    await mount(tester);
+    final profile = find.byKey(const ValueKey('tab-3'));
+    await tester.tap(profile);
+    await tester.pump();
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('tab-selection'))),
+      tester.getCenter(profile),
+    );
+    expect(tester.getTopLeft(find.byType(ProfilePage)).dx, 0);
+    await finish(tester);
+  });
 
   testWidgets('tab cache retains category position and genre selection', (
     tester,
@@ -179,6 +407,7 @@ void main() {
         'Battle Of Two Cities',
       );
       final detailPage = find.byKey(const ValueKey('detail-page'));
+      expect(find.byKey(const ValueKey('tab-0')), findsNothing);
       final beforeDrag = tester.getRect(detailPage);
       final gesture = await tester.startGesture(const Offset(230, 240));
       await gesture.moveBy(const Offset(-120, 190));
@@ -189,9 +418,10 @@ void main() {
       expect(detailPage, findsOneWidget);
       expect(tester.getRect(detailPage), beforeDrag);
       await shot(tester, '02-detail');
-      await tap(tester, label('喜欢'));
+      await tap(tester, label('Like'));
       expect(find.text('1365'), findsOneWidget);
       await tap(tester, label('Watch Trailer'));
+      expect(detailPage, findsNothing);
       expect(find.text('Episodes 03'), findsOneWidget);
       await shot(tester, '03-player');
       await tap(tester, find.byKey(const ValueKey('player-collect')));
@@ -199,7 +429,7 @@ void main() {
       await tap(tester, find.byKey(const ValueKey('player-like')));
       await tap(tester, find.byKey(const ValueKey('player-list')));
       expect(find.byKey(const ValueKey('episode-panel')), findsOneWidget);
-      await tap(tester, label('关闭Episodes'));
+      await tap(tester, label('Close Episodes'));
       await tester.dragFrom(const Offset(110, 430), const Offset(0, -130));
       await tester.pumpAndSettle();
       expect(find.text('Episodes 04'), findsOneWidget);
@@ -207,12 +437,12 @@ void main() {
       expect(find.text('下滑切换剧集'), findsNothing);
       await tester.tapAt(const Offset(175, 410));
       await tester.pumpAndSettle();
-      expect(label('播放'), findsOneWidget);
+      expect(label('Play'), findsOneWidget);
       await tester.tapAt(const Offset(280, 816));
       await tester.pumpAndSettle();
       expect(video.positions.values.any((p) => p.inSeconds > 10), isTrue);
-      await tap(tester, label('返回详情页'));
-      await tap(tester, label('返回上一页'));
+      await tap(tester, label('Back to details'));
+      await tap(tester, label('Back to previous page'));
       await tap(tester, find.byKey(const ValueKey('tab-1')));
       expect(find.text('Explore Genres'), findsOneWidget);
       await shot(tester, '04-category');
@@ -229,16 +459,16 @@ void main() {
       expect(find.text('18.6K'), findsOneWidget);
       await shot(tester, '07-collect');
       await tap(tester, find.byKey(const ValueKey('list-edit')));
-      await tap(tester, label('移除 My Sister Covets MyFiancé').first);
+      await tap(tester, label('Remove My Sister Covets MyFiancé').first);
       expect(find.text('18.6K'), findsNothing);
       await tap(tester, find.text('History'));
       await tester.drag(
-        label('打开 My Sister Covets MyFiancé').first,
+        label('Open My Sister Covets MyFiancé').first,
         const Offset(-100, 0),
       );
       await tester.pumpAndSettle();
       await shot(tester, '08-list-swipe');
-      await tap(tester, label('删除 My Sister Covets MyFiancé').first);
+      await tap(tester, label('Delete My Sister Covets MyFiancé').first);
       expect(find.text('78% · Episode 1'), findsNWidgets(3));
       await tap(tester, find.byKey(const ValueKey('tab-3')));
       await tap(tester, find.byKey(const ValueKey('profile-search')));
@@ -247,7 +477,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Redline'), findsOneWidget);
       expect(find.text('Afterlight'), findsNothing);
-      await tap(tester, label('清空搜索'));
+      await tap(tester, label('Clear search'));
       expect(find.text('Afterlight'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await finish(tester);
@@ -285,20 +515,20 @@ void main() {
           await tap(tester, card);
         }
         expectDrama(title, image);
-        await tap(tester, label('返回上一页'));
+        await tap(tester, label('Back to previous page'));
         expect(find.byKey(const ValueKey('detail-page')), findsNothing);
       }
 
       await tap(tester, find.byKey(const ValueKey('hero-open')));
       expectDrama(features[0].title, features[0].image);
-      await tap(tester, label('喜欢'));
-      await tap(tester, label('返回上一页'));
+      await tap(tester, label('Like'));
+      await tap(tester, label('Back to previous page'));
       await tap(tester, find.byKey(const ValueKey('next-teaser')));
       await tap(tester, find.byKey(const ValueKey('hero-open')));
       expectDrama(features[1].title, features[1].image);
-      expect(label('喜欢'), findsOneWidget);
-      await tap(tester, label('喜欢'));
-      await tap(tester, label('返回上一页'));
+      expect(label('Like'), findsOneWidget);
+      await tap(tester, label('Like'));
+      await tap(tester, label('Back to previous page'));
 
       await tap(tester, find.byKey(const ValueKey('tab-1')));
       for (final asset in [
@@ -366,7 +596,7 @@ void main() {
       await tap(tester, find.byKey(const ValueKey('tab-2')));
       for (var i = 0; i < history.length; i++) {
         await visit(
-          label('打开 ${history[i].title}').at(i),
+          label('Open ${history[i].title}').at(i),
           history[i].title,
           history[i].image,
         );
@@ -374,7 +604,7 @@ void main() {
       await tap(tester, find.text('Collect'));
       for (var i = 0; i < collected.length; i++) {
         await visit(
-          label('打开 ${collected[i].title}').at(i),
+          label('Open ${collected[i].title}').at(i),
           collected[i].title,
           collected[i].image,
         );
@@ -382,12 +612,12 @@ void main() {
       await tap(tester, find.byKey(const ValueKey('tab-3')));
       await tap(tester, find.byKey(const ValueKey('profile-search')));
       for (final drama in searchDramas) {
-        await visit(label('打开 ${drama.title}'), drama.title, drama.image);
+        await visit(label('Open ${drama.title}'), drama.title, drama.image);
       }
       await tester.enterText(find.byKey(const ValueKey('search-input')), 'red');
       await tester.pumpAndSettle();
-      await tap(tester, label('打开 Redline'));
-      expect(label('取消喜欢'), findsOneWidget);
+      await tap(tester, label('Open Redline'));
+      expect(label('Unlike'), findsOneWidget);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('detail-page')), findsNothing);
@@ -433,7 +663,7 @@ void main() {
     await shot(tester, '02b-detail-content');
     await tap(tester, find.byKey(const ValueKey('detail-episode-1')));
     expect(find.text('Episodes 04'), findsOneWidget);
-    await tap(tester, label('返回详情页'));
+    await tap(tester, label('Back to details'));
     expect(find.byKey(const ValueKey('detail-episodes')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await finish(tester);
@@ -678,7 +908,7 @@ void main() {
       await mount(tester);
       await tap(tester, find.byKey(const ValueKey('hero-open')));
       await tap(tester, label('Watch Trailer'));
-      await tap(tester, label('暂停'));
+      await tap(tester, label('Pause'));
       final controller = tester
           .widget<VideoCover>(
             find.descendant(
@@ -710,7 +940,7 @@ void main() {
         if (quality == '720p') await shot(tester, '14-player-quality');
         await tap(tester, find.byKey(ValueKey('quality-option-$quality')));
         expect(find.byKey(const ValueKey('quality-panel')), findsNothing);
-        expect(label('清晰度 $quality'), findsOneWidget);
+        expect(label('Quality $quality'), findsOneWidget);
         if (quality == '1080p') await shot(tester, '14b-player-quality-1080p');
         expect(controller.value.position, const Duration(seconds: 9));
         expect(controller.value.isPlaying, isFalse);
@@ -722,7 +952,7 @@ void main() {
       expect(find.byKey(const ValueKey('episode-panel')), findsNothing);
       expect(find.text('Episodes 03'), findsOneWidget);
       expect(controller.value.isPlaying, isFalse);
-      await tap(tester, label('播放'));
+      await tap(tester, label('Play'));
       await tap(tester, find.byKey(const ValueKey('player-quality')));
       await tester.tapAt(const Offset(100, 100));
       await tester.pumpAndSettle();
@@ -753,6 +983,1079 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('coin history automatically appends one page at the bottom', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 720));
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final nextPage = Completer<void>();
+    const scene =
+        'OATHBEAST — Struggling in the water, the white owl guides the breathing rhythm.';
+    final requests = <String>[];
+    final api = SkitApi(
+      storage: MemorySessionStorage(),
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/user/coinRecord/list'));
+        final page = request.url.queryParameters['page']!;
+        requests.add(page);
+        if (page == '2') await nextPage.future;
+        if (requests.length == 3) return response([]);
+        return response({
+          'pages': 2,
+          'records': page == '1'
+              ? [
+                  {
+                    'description': 'Interactive story unlock · $scene',
+                    'coin': -30,
+                    'balance': 940,
+                    'createdAt': '2026-12-11 14:33:37',
+                  },
+                  {
+                    'description':
+                        'Interactive story unlock · OATHBEAST — Final showdown with Hollow: keep attacking, or stop?',
+                    'coin': '-30',
+                    'balance': 970,
+                    'createdAt': '2026-12-11T14:24:51',
+                  },
+                  {
+                    'description':
+                        'Interactive story unlock · OATHBEAST — Varro offers a deal.',
+                    'coin': -30,
+                    'balance': 1000,
+                    'createdAt': '2026-12-11 14:23:30',
+                  },
+                  {
+                    'name': '',
+                    'recordInfo': 'Coin top-up',
+                    'coin': 1000,
+                    'balance': 1030,
+                    'createdAt': '2026-12-11 12:03:00',
+                  },
+                  {
+                    'title': 'Episode unlock',
+                    'coin': -10,
+                    'balance': 30,
+                    'createdAt': '2026-12-11 10:15:00',
+                  },
+                  {
+                    'title': 'Daily reward',
+                    'coin': 10,
+                    'balance': 40,
+                    'createdAt': '2026-12-11 09:00:00',
+                  },
+                ]
+              : [
+                  {
+                    'title': 'Bonus',
+                    'amount': 30,
+                    'createdAt': '2026-12-11 08:30:00',
+                  },
+                  {'title': 'Adjustment', 'coin': 0, 'createdAt': '2026-12-10'},
+                ],
+        });
+      }),
+    );
+    final store = AccountStore(api: api);
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await api.setToken('test-session');
+    store.signIn('viewer@example.com');
+    store.user!.balance = 940;
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              fontFamily: 'Commissioner',
+            ),
+            home: const Scaffold(body: LiveRecordsPage(coins: true)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await shot(tester, 'coin-history-live', pixelRatio: 2);
+    expect(find.byIcon(Icons.refresh_rounded), findsNothing);
+    expect(find.text('940'), findsOneWidget);
+    expect(find.text('Interactive story unlock'), findsNWidgets(3));
+    expect(find.text(scene), findsOneWidget);
+    expect(find.text('−30'), findsNWidgets(3));
+    expect(find.text('Balance 1,000'), findsOneWidget);
+    expect(find.text('14:33'), findsOneWidget);
+    expect(find.text('+1,000'), findsOneWidget);
+    expect(
+      tester.getTopRight(find.text('−30').first).dx,
+      closeTo(tester.getTopRight(find.text('+1,000')).dx, 1),
+    );
+    expect(find.text('Dec 11, 2026'), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 568);
+    await shot(tester, 'coin-history-narrow', pixelRatio: 2);
+    expect(
+      tester.getCenter(find.text('Interactive story unlock').first).dy,
+      closeTo(tester.getCenter(find.text('−30').first).dy, 2),
+    );
+    expect(
+      tester.getTopRight(find.text('Balance 940')).dx,
+      closeTo(tester.getTopRight(find.text('−30').first).dx, 1),
+    );
+    expect(find.text('Load more'), findsNothing);
+    expect(requests, ['1']);
+    final list = find.byType(SingleChildScrollView);
+    await tester.drag(list, const Offset(0, -400));
+    await tester.pump();
+    expect(requests, ['1', '2']);
+    await tester.drag(list, const Offset(0, -300));
+    await tester.pump();
+    expect(requests, ['1', '2']);
+    nextPage.complete();
+    await tester.pumpAndSettle();
+    await tester.drag(list, const Offset(0, -400));
+    await tester.pumpAndSettle();
+    expect(find.text('Dec 11, 2026'), findsOneWidget);
+    expect(find.text('Dec 10, 2026'), findsOneWidget);
+    expect(find.text('+30'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+    expect(requests, ['1', '2']);
+    await tester.pumpWidget(
+      AccountScope(
+        store: store,
+        child: const MaterialApp(home: LiveRecordsPage(coins: true)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, ['1', '2', '1']);
+    expect(find.text('No coin activity yet'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await finish(tester);
+  });
+
+  testWidgets(
+    'short coin history fills the screen and stops on a failed or empty page',
+    (tester) async {
+      final requests = <String>[];
+      final api = SkitApi(
+        storage: MemorySessionStorage(),
+        client: MockClient((request) async {
+          final page = request.url.queryParameters['page']!;
+          requests.add(page);
+          if (requests.length == 2) {
+            return response(null, code: 500, message: 'Failed');
+          }
+          return response({
+            'pages': 3,
+            'records': [
+              if (page == '1') {'title': 'Bonus', 'coin': 30},
+            ],
+          });
+        }),
+      );
+      final store = AccountStore(api: api);
+      addTearDown(api.dispose);
+      addTearDown(store.dispose);
+      await api.setToken('test-session');
+      await tester.pumpWidget(
+        AccountScope(
+          store: store,
+          child: const MaterialApp(home: LiveRecordsPage(coins: true)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(requests, ['1', '2']);
+      expect(find.text('Bonus'), findsOneWidget);
+      await tap(tester, find.text('Retry'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(requests, ['1', '2', '2']);
+      expect(find.text('Bonus'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    'live subscriptions show plan status, dates and allowed actions',
+    (tester) async {
+      await prepareScreen(tester, const Size(360, 640));
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      const previous = {
+        'name': 'Membership Subscription',
+        'description': '  ',
+        'expirationDate': '2026-12-09',
+      };
+      Json data = {
+        'inactive': [previous],
+      };
+      final api = SkitApi(
+        storage: MemorySessionStorage(),
+        client: MockClient((request) async {
+          expect(request.method, 'GET');
+          if (request.url.path.endsWith(
+            '/payment/subscription/plan/change/list',
+          )) {
+            return response([]);
+          }
+          expect(request.url.path, endsWith('/payment/subscription/list'));
+          return response(data);
+        }),
+      );
+      final store = AccountStore(api: api);
+      addTearDown(api.dispose);
+      addTearDown(store.dispose);
+      await api.setToken('test-session');
+      Future<void> showSubscriptions(String image) async {
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: const ValueKey('capture'),
+            child: AccountScope(
+              store: store,
+              child: MaterialApp(
+                key: ValueKey(image),
+                debugShowCheckedModeBanner: false,
+                theme: ThemeData(
+                  brightness: Brightness.dark,
+                  fontFamily: 'Commissioner',
+                ),
+                home: const Scaffold(body: LiveSubscriptions()),
+              ),
+            ),
+          ),
+        );
+        await shot(tester, image, pixelRatio: 2);
+        expect(tester.takeException(), isNull);
+      }
+
+      await showSubscriptions('subscriptions-live');
+      expect(find.text('Inactive'), findsOneWidget);
+      expect(find.text('Dec 9, 2026'), findsOneWidget);
+      expect(
+        tester.getCenter(find.text('Reel Max')).dy,
+        closeTo(tester.getCenter(find.text('Dec 9, 2026')).dy, 1),
+      );
+      expect(find.text('Expiration date'), findsNothing);
+      expect(find.byIcon(Icons.calendar_today_outlined), findsNothing);
+      expect(find.text('  '), findsNothing);
+      expect(find.text('Cancel renewal'), findsNothing);
+      expect(find.text('Request refund'), findsNothing);
+      await tap(tester, find.text('View available plans'));
+      expect(find.byType(LivePlanChanges), findsOneWidget);
+      await shot(tester, 'available-plans-empty', pixelRatio: 2);
+      expect(find.text('No other plans available'), findsOneWidget);
+      expect(find.text('Retry'), findsNothing);
+      await back(tester);
+
+      tester.view.physicalSize = const Size(320, 568);
+      data = {
+        'active': [
+          {
+            'name': 'Monthly membership',
+            'description': 'Monthly access to Reel Max Plus.',
+            'expirationDate': '2027-01-09',
+            'orderId': 'ORD-42',
+            'canCancel': 1,
+            'canRefund': '1',
+          },
+        ],
+        'inactive': [previous],
+      };
+      await showSubscriptions('subscriptions-narrow');
+      expect(find.text('Active'), findsOneWidget);
+      expect(find.text('Inactive'), findsOneWidget);
+      expect(find.text('Monthly access to Reel Max Plus.'), findsNothing);
+      await tap(tester, find.text('Cancel renewal'));
+      expect(find.text('Cancel renewal?'), findsOneWidget);
+      checkAccountActions(tester, 'cancel-renewal');
+      expect(find.text('Confirm'), findsOneWidget);
+      await shot(tester, 'subscriptions-cancel-confirm', pixelRatio: 2);
+      await tap(tester, find.text('Cancel'));
+      expect(find.text('Cancel renewal?'), findsNothing);
+      await tap(tester, find.text('Request refund'));
+      expect(
+        tester.widget<LiveFeedback>(find.byType(LiveFeedback)).orderId,
+        'ORD-42',
+      );
+      await back(tester);
+
+      tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await shot(tester, 'subscriptions-large-text', pixelRatio: 2);
+      expect(tester.takeException(), isNull);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      data = {};
+      await showSubscriptions('subscriptions-empty');
+      expect(find.text('No subscriptions yet'), findsOneWidget);
+      expect(find.text('Your subscriptions will appear here.'), findsOneWidget);
+      expect(find.text('View available plans'), findsNothing);
+      expect(find.text('Dec 9, 2026'), findsNothing);
+      await finish(tester);
+    },
+  );
+
+  testWidgets('live orders show products and copy full IDs on small phones', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 640));
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const id = '15-2026121015424410000123456789abcdef1234';
+    final requests = <String>[];
+    final api = SkitApi(
+      storage: MemorySessionStorage(),
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/payment/orderRecord/list'));
+        final page = request.url.queryParameters['page']!;
+        requests.add(page);
+        if (requests.length == 3) return response([]);
+        return response({
+          'pages': 2,
+          'records': page == '1'
+              ? [
+                  {
+                    'orderId': id,
+                    'money': 4.99,
+                    'payName': 'Apple Pay',
+                    'status': 1,
+                    'createdAt': '2026-12-10T15:42:45',
+                  },
+                  {
+                    'orderId': '15-20261204141327f0edcba987654321000abcd',
+                    'type': 1,
+                    'coin': 200,
+                    'money': 5.99,
+                    'payName': 'Apple Pay',
+                    'status': '11',
+                    'createdAt': '2026-12-04 14:13:28',
+                  },
+                  {
+                    'orderId': '15-2026120215445100112233445566778899aa',
+                    'type': 2,
+                    'money': 9.99,
+                    'payName': 'Stripe',
+                    'status': 0,
+                    'createdAt': '2026-12-02T15:45:02',
+                  },
+                  {
+                    'orderId': 'ORD-4',
+                    'name': 'Monthly membership',
+                    'price': 15,
+                    'currency': 'USD',
+                    'status': 2,
+                  },
+                ]
+              : [
+                  {
+                    'orderId': 'ORD-5',
+                    'type': 1,
+                    'coin': 1200,
+                    'money': 4,
+                    'status': -1,
+                  },
+                  {'status': 37},
+                ],
+        });
+      }),
+    );
+    final store = AccountStore(api: api);
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await api.setToken('test-session');
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              fontFamily: 'Commissioner',
+            ),
+            home: const Scaffold(body: LiveRecordsPage()),
+          ),
+        ),
+      ),
+    );
+    void expectAccessibleStatus(String name, String status) {
+      expect(find.text(status), findsNothing);
+      final title = tester.widget<Text>(find.text(name).last);
+      expect(title.semanticsLabel, '$name, $status');
+    }
+
+    await shot(tester, 'orders-live', pixelRatio: 2);
+    expect(find.text('Order'), findsOneWidget);
+    expect(find.text('Membership'), findsOneWidget);
+    expect(find.text('200 coins'), findsOneWidget);
+    expectAccessibleStatus('Order', 'Paid');
+    expectAccessibleStatus('200 coins', 'Paid');
+    expectAccessibleStatus('Membership', 'Pending');
+    expectAccessibleStatus('Monthly membership', 'Refunded');
+    expect(find.text('4.99'), findsOneWidget);
+    expect(find.text('5.99'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('5.99')).dy,
+      closeTo(tester.getCenter(find.text('200 coins')).dy, 1),
+    );
+    expect(find.text('USD 15.00'), findsOneWidget);
+    expect(find.text('Dec 10, 2026 · 15:42'), findsOneWidget);
+    expect(find.text(id), findsNothing);
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = call.arguments['text'] as String;
+        }
+        return null;
+      },
+    );
+    await tap(tester, label('Copy order ID').first);
+    expect(copied, id);
+    expect(find.text('Order ID copied'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    tester.view.physicalSize = const Size(320, 568);
+    await shot(tester, 'orders-narrow', pixelRatio: 2);
+    expect(
+      tester.getSize(find.text('#15-20261204…00abcd')).height,
+      tester.getSize(find.text('#ORD-4')).height,
+    );
+    expect(
+      tester.getSize(find.text('Dec 2, 2026 · 15:45')).height,
+      tester.getSize(find.text('Dec 10, 2026 · 15:42')).height,
+    );
+    expect(find.byIcon(Icons.refresh_rounded), findsNothing);
+    expect(find.text('Load more'), findsNothing);
+    expect(requests, ['1']);
+    final list = find.byType(SingleChildScrollView);
+    await tester.drag(list, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(requests, ['1', '2']);
+    expect(find.text('1,200 coins'), findsOneWidget);
+    expect(find.text('4.00'), findsOneWidget);
+    expectAccessibleStatus('1,200 coins', 'Failed');
+    expectAccessibleStatus('Order', 'Status 37');
+    await tester.ensureVisible(find.text('Order').last);
+    await shot(tester, 'orders-statuses', pixelRatio: 2);
+    await tester.drag(list, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    expect(requests, ['1', '2']);
+    await tester.pumpWidget(
+      AccountScope(
+        store: store,
+        child: const MaterialApp(home: LiveRecordsPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requests, ['1', '2', '1']);
+    expect(find.text('1,200 coins'), findsNothing);
+    expect(find.text('No orders yet'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await finish(tester);
+  });
+
+  test(
+    'catalog prices default to dollars and respect the supplied currency',
+    () {
+      expect(price({'currentCost': 5.99}), r'$5.99');
+      expect(price({'price': '5.99', 'currency': 'USD'}), r'$5.99');
+      expect(price({'currentCost': 12, 'currency': '€'}), '€12.00');
+      expect(price({'currentCost': 12, 'currency': 'CAD'}), 'CAD 12.00');
+      expect(price({'currency': 'USD'}), '—');
+    },
+  );
+
+  testWidgets('store preserves Apple display prices by product ID', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 820));
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    const channel = MethodChannel('reelmax/storefront');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'displayPrices');
+      expect(call.arguments, ['points_1', 'points_2', 'points_3']);
+      return {'points_2': '17,99 €', 'points_1': r'$5.99'};
+    });
+    final api = SkitApi(
+      storage: MemorySessionStorage(),
+      client: MockClient(
+        (request) async => response([
+          {'coin': 200, 'appleGoodsId': 'points_1', 'currentCost': 6},
+          {
+            'coin': 1200,
+            'appleGoodsId': 'points_2',
+            'currentCost': 19.99,
+            'currency': 'USD',
+          },
+          {'coin': 9000, 'appleGoodsId': 'points_3', 'currentCost': 129.99},
+        ]),
+      ),
+    );
+    final store = AccountStore(api: api);
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      AccountScope(
+        store: store,
+        child: const MaterialApp(home: LiveStorePage(coins: true)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(r'$5.99'), findsOneWidget);
+    expect(find.text(r'Continue · $5.99'), findsOneWidget);
+    expect(find.text(r'$129.99'), findsOneWidget);
+    await tap(tester, find.text('1,200 coins'));
+    expect(find.text('17,99 €'), findsOneWidget);
+    expect(find.text('Continue · 17,99 €'), findsOneWidget);
+    expect(find.textContaining('USD'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('memberships and coins use the same single-column offer layout', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 640));
+    tester.view.padding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.resetPadding);
+    final api = SkitApi(
+      storage: MemorySessionStorage(),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/subscription/price/list')) {
+          return response([
+            {
+              'name': 'Monthly Subscription Plan',
+              'describe': '3,560 Points',
+              'currentCost': 34.99,
+            },
+            {
+              'name': 'Weekly Subscription Plan',
+              'describe': '980 Points',
+              'currentCost': 14.99,
+            },
+            {
+              'name': 'Annual Subscription Plan',
+              'describe': '28,200 Points',
+              'currentCost': 129.99,
+            },
+          ]);
+        }
+        expect(request.url.path, endsWith('/coin/price/list'));
+        return response([
+          {
+            'coin': 200,
+            'isMemberSpecial': 1,
+            'locked': false,
+            'currentCost': 4.79,
+          },
+          {'coin': 200, 'awardCoin': 0, 'currentCost': 5.99},
+          {
+            'coin': 1200,
+            'isMemberSpecial': 1,
+            'locked': false,
+            'currentCost': 15.99,
+          },
+          {
+            'coin': 9000,
+            'isMemberSpecial': 1,
+            'locked': false,
+            'currentCost': 104.99,
+          },
+          {'coin': 1200, 'awardCoin': 0, 'currentCost': 19.99},
+          {'coin': 9000, 'awardCoin': 100, 'currentCost': 129.99},
+        ]);
+      }),
+    );
+    final store = AccountStore(api: api);
+    store.user = DemoAccount(name: 'Viewer', email: '', provider: 'email')
+      ..balance = 840;
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData.dark(),
+            home: const LiveStorePage(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tiles = find.byType(StoreOfferTile);
+    void checkRows(int count) {
+      expect(tiles, findsNWidgets(count));
+      for (var i = 0; i < count; i++) {
+        final rect = tester.getRect(tiles.at(i));
+        expect(rect.left, 24);
+        expect(rect.right, tester.view.physicalSize.width - 24);
+        if (i > 0) {
+          expect(
+            rect.top,
+            greaterThanOrEqualTo(tester.getBottomLeft(tiles.at(i - 1)).dy),
+          );
+        }
+      }
+      expect(tester.takeException(), isNull);
+    }
+
+    checkRows(3);
+    expect(find.text('Annual').hitTestable(), findsOneWidget);
+    expect(find.text('28,200 Points'), findsOneWidget);
+    expect(find.text(r'Continue · $34.99'), findsOneWidget);
+    await shot(tester, 'store-memberships', pixelRatio: 2);
+    final dots = find.byKey(const ValueKey('store-offer-dot'));
+    double dotWidth(int index) => tester.getRect(dots.at(index)).width;
+    expect(dotWidth(0), 10);
+    expect(dotWidth(1), 0);
+    await tester.tap(find.text('Weekly'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 45));
+    expect(dotWidth(0), inExclusiveRange(0, 10));
+    expect(dotWidth(1), inExclusiveRange(0, 10));
+    expect(find.textContaining('Continue ·'), findsOneWidget);
+    expect(find.text(r'Continue · $14.99'), findsOneWidget);
+    await tester.tap(find.text('Annual'));
+    await tester.pump();
+    expect(find.textContaining('Continue ·'), findsOneWidget);
+    expect(find.text(r'Continue · $129.99'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect([dotWidth(0), dotWidth(1), dotWidth(2)], [0, 0, 10]);
+    await tap(tester, find.text('Coins'));
+    checkRows(6);
+    expect(find.text('View plans'), findsNothing);
+    expect(find.text(r'Continue · $4.79'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Premium offers')).dy,
+      lessThan(tester.getTopLeft(find.text('Regular offers')).dy),
+    );
+    expect(find.text('+0 bonus coins'), findsNothing);
+    expect(find.text('+100 bonus coins'), findsOneWidget);
+    expect(find.text('1,200 coins'), findsNWidgets(2));
+    await shot(tester, 'store-coins', pixelRatio: 2);
+    final dispatcher = tester.platformDispatcher;
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    await tester.tap(find.text('9,000 coins').first);
+    await tester.pump();
+    expect([dotWidth(0), dotWidth(1), dotWidth(2)], [0, 0, 10]);
+    expect(find.text(r'Continue · $104.99'), findsOneWidget);
+    dispatcher.clearAccessibilityFeaturesTestValue();
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.35;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    checkRows(6);
+    await tap(tester, find.text('Membership'));
+    checkRows(3);
+    await shot(tester, 'store-narrow', pixelRatio: 2);
+    await finish(tester);
+  });
+
+  testWidgets('locked premium coins open plans and never enter checkout', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 960));
+    tester.view.padding = const FakeViewPadding(top: 24);
+    addTearDown(tester.view.resetPadding);
+    var onlyPremium = false;
+    final api = SkitApi(
+      storage: MemorySessionStorage(),
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        final path = request.url.path;
+        if (path.endsWith('/user/info')) {
+          return response({'id': 24, 'balance': 840});
+        }
+        if (path.endsWith('/payWay/list')) return response(['Test']);
+        if (path.endsWith('/subscription/price/list')) {
+          return response([
+            {'name': 'Monthly', 'price': 34.99},
+          ]);
+        }
+        expect(path, endsWith('/coin/price/list'));
+        return response([
+          {
+            'id': 11,
+            'coin': 200,
+            'isMemberSpecial': 1,
+            'locked': true,
+            'currentCost': 4.79,
+          },
+          {'id': 12, 'coin': 1200, 'isMemberSpecial': 1, 'currentCost': 15.99},
+          {
+            'id': 13,
+            'coin': 9000,
+            'isMemberSpecial': 1,
+            'locked': true,
+            'currentCost': 104.99,
+          },
+          if (!onlyPremium) ...[
+            {
+              'id': 1,
+              'coin': 200,
+              'isMemberSpecial': 0,
+              'locked': false,
+              'currentCost': 5.99,
+            },
+            {
+              'id': 3,
+              'coin': 1200,
+              'isMemberSpecial': 0,
+              'locked': false,
+              'currentCost': 19.99,
+            },
+            {
+              'id': 7,
+              'coin': 9000,
+              'isMemberSpecial': 0,
+              'locked': false,
+              'currentCost': 129.99,
+            },
+          ],
+        ]);
+      }),
+    );
+    await api.setToken('signed-in');
+    final store = AccountStore(api: api);
+    await store.initialize();
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData.dark(),
+            home: const LiveStorePage(coins: true),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.lock_outline_rounded), findsNWidgets(3));
+    expect(find.text(r'Continue · $5.99'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Regular offers')).dy,
+      lessThan(tester.getTopLeft(find.text('Premium offers')).dy),
+    );
+    await shot(tester, 'store-coin-tiers', pixelRatio: 2);
+    await tap(tester, find.text('1,200 coins').first);
+    await tap(tester, find.text(r'Continue · $19.99'));
+    expect(
+      find.descendant(
+        of: find.byType(LiveCheckout),
+        matching: find.text(r'$19.99'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<LiveCheckout>(find.byType(LiveCheckout)).offer['id'],
+      3,
+    );
+    await back(tester);
+    tester.view.physicalSize = const Size(360, 640);
+    await tester.pumpAndSettle();
+    final tabPosition = tester.getTopLeft(find.text('Coins'));
+    await tester.ensureVisible(find.text('9,000 coins').last);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(find.text('Coins')), tabPosition);
+    await shot(tester, 'store-coin-locked', pixelRatio: 2);
+    final premiumY = tester.getTopLeft(find.text('Premium offers')).dy;
+    final marker = find.byKey(const ValueKey('account-segment-indicator'));
+    final coinsX = tester.getCenter(marker).dx;
+    await tester.tap(find.text('200 coins').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    final plans = find.byKey(const ValueKey('store-scroll-0'));
+    expect(tester.getTopLeft(plans).dx, lessThan(0));
+    expect(
+      tester.getTopLeft(find.text('Premium offers')).dy,
+      closeTo(premiumY, .5),
+    );
+    final movingX = tester.getCenter(marker).dx;
+    expect(movingX, lessThan(coinsX));
+    expect(find.text('Premium offers').hitTestable(), findsNothing);
+    expect(find.text(r'Continue · $19.99'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(plans).dx, 0);
+    expect(tester.getCenter(marker).dx, lessThan(movingX));
+    expect(find.text('Unlock coin\ndiscounts.'), findsOneWidget);
+    expect(find.text('Premium offers'), findsNothing);
+    expect(find.text('Monthly').hitTestable(), findsOneWidget);
+    expect(find.byType(LiveCheckout), findsNothing);
+    onlyPremium = true;
+    await tap(tester, find.text('Coins'));
+    expect(find.text('Regular offers'), findsNothing);
+    expect(find.textContaining('Continue ·'), findsNothing);
+    final dispatcher = tester.platformDispatcher;
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    await tester.tap(find.text('View plans'));
+    await tester.pump();
+    expect(tester.getTopLeft(plans).dx, 0);
+    expect(find.text('Premium offers'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.text('Monthly'), findsOneWidget);
+    await finish(tester);
+  });
+
+  testWidgets(
+    'store tabs stay over My during loading, fast switches and errors',
+    (tester) async {
+      await prepareScreen(tester, const Size(360, 640));
+      final plans = Completer<List<Json>>();
+      var coinLoads = 0, planLoads = 0;
+      final api = SkitApi(
+        storage: MemorySessionStorage(),
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/user/info')) {
+            return response({'id': 24, 'balance': 840});
+          }
+          if (request.url.path.endsWith('/subscription/price/list')) {
+            planLoads++;
+            if (planLoads == 1) return response(await plans.future);
+            if (planLoads == 2) {
+              return response(null, code: 500, message: 'Offline');
+            }
+            return response([
+              {'name': 'Monthly', 'price': 9.99},
+            ]);
+          }
+          expect(request.url.path, endsWith('/coin/price/list'));
+          coinLoads++;
+          return response([
+            {'coin': 200, 'awardCoin': 0, 'price': 4.79},
+          ]);
+        }),
+      );
+      await api.setToken('signed-in');
+      final store = AccountStore(api: api);
+      await store.initialize();
+      addTearDown(api.dispose);
+      addTearDown(store.dispose);
+      await tester.pumpWidget(
+        AccountScope(
+          store: store,
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: Builder(
+              builder: (context) => ProfilePage(
+                openPage: (page) async =>
+                    Navigator.of(context).push(reelRoute(page)),
+                openSearch: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await accountTap(tester, 'profile-top-up');
+      final title = find.text('Membership & coins');
+      final header = tester.element(title);
+      expect(find.text(r'Continue · $4.79'), findsOneWidget);
+      await tester.tap(find.text('Membership'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(title, findsOneWidget);
+      expect(tester.element(title), same(header));
+      expect(find.text('Coins').hitTestable(), findsOneWidget);
+      expect(find.text('Stay for the\nwhole story.'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.textContaining('Continue ·'), findsNothing);
+
+      await tap(tester, find.text('Coins'));
+      plans.complete([
+        {'name': 'Late plan', 'price': 12.99},
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Late plan'), findsNothing);
+      expect(find.text(r'Continue · $4.79'), findsOneWidget);
+      await tap(tester, find.text('Coins'));
+      expect(coinLoads, 2);
+      await tap(tester, find.text('Membership'));
+      expect(tester.element(title), same(header));
+      expect(find.text('Offline'), findsOneWidget);
+      expect(find.textContaining('Continue ·'), findsNothing);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.pump();
+      // The placeholder must remain visible on the first frame of real prices.
+      final skeleton = find.byKey(const ValueKey('store-offer-skeleton'));
+      expect(find.text('Monthly'), findsOneWidget);
+      expect(skeleton, findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(skeleton, findsNothing);
+      expect(find.text(r'Continue · $9.99'), findsOneWidget);
+      await back(tester);
+      expect(title, findsNothing);
+      expect(
+        find.byKey(const ValueKey('profile-top-up')).hitTestable(),
+        findsOneWidget,
+      );
+      await finish(tester);
+    },
+  );
+
+  testWidgets('live profile keeps cached details offline and expires quietly', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 640));
+    final storage = MemorySessionStorage();
+    var expired = false;
+    final api = SkitApi(
+      storage: storage,
+      client: MockClient((request) async {
+        expect(request.url.path, endsWith('/user/info'));
+        if (!expired) throw const SocketException('Offline');
+        return response(null, code: -401);
+      }),
+    );
+    final store = AccountStore(api: api);
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await api.setToken('offline-session');
+    await api.saveProfile({
+      'id': 42,
+      'nickname': 'Viewer',
+      'email': 'viewer@example.com',
+      'balance': 37,
+    }, 'offline-session');
+    await store.initialize();
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData.dark(),
+            home: ProfilePage(openPage: (_) async {}, openSearch: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Viewer'), findsOneWidget);
+    expect(find.text('viewer@example.com'), findsOneWidget);
+    expect(find.text('37'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+
+    expired = true;
+    await store.reloadProfile();
+    await shot(tester, 'profile-expired', pixelRatio: 2);
+    expect(store.signedIn, isFalse);
+    expect(store.user, isNull);
+    expect(find.text('viewer@example.com'), findsNothing);
+    expect(find.byKey(const ValueKey('profile-sign-in')), findsOneWidget);
+    expect(find.textContaining('session has expired'), findsNothing);
+    expect(find.text('Retry'), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('live profile only signs out after explicit confirmation', (
+    tester,
+  ) async {
+    await prepareScreen(tester, const Size(360, 640));
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    final api = SkitApi(storage: MemorySessionStorage());
+    final store = AccountStore(api: api);
+    addTearDown(api.dispose);
+    addTearDown(store.dispose);
+    await api.setToken('profile-session');
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: const ValueKey('capture'),
+        child: AccountScope(
+          store: store,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              fontFamily: 'Commissioner',
+              colorScheme: const ColorScheme.dark(primary: Colors.white),
+            ),
+            // Match _PhoneStage. The root dialog still uses system text scaling.
+            home: MediaQuery.withNoTextScaling(
+              child: ProfilePage(openPage: (_) async {}, openSearch: () {}),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.drag(
+      find.byKey(const ValueKey('profile-scroll')),
+      const Offset(0, -750),
+    );
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('profile-sign-out'));
+    expect(find.text('Refresh account'), findsNothing);
+    expect(find.text('Sign out'), findsOneWidget);
+    expect(
+      tester.getTopLeft(row).dy,
+      greaterThan(tester.getBottomLeft(find.text('Help & feedback')).dy),
+    );
+    expect(
+      find.descendant(of: row, matching: find.byIcon(Icons.chevron_right)),
+      findsNothing,
+    );
+    final icons = tester.widgetList<Glyph>(
+      find.descendant(
+        of: find.byType(AccountRow),
+        matching: find.byType(Glyph),
+      ),
+    );
+    expect(icons, hasLength(7));
+    expect(icons.map((icon) => icon.size), everyElement(22));
+    expect(icons.last.name, 'profile-sign-out');
+    expect(
+      icons.last.color,
+      tester.widget<Text>(find.text('Sign out')).style!.color,
+    );
+    await shot(tester, 'profile-sign-out', pixelRatio: 2);
+
+    await tap(tester, row);
+    expect(find.text('Sign out?'), findsOneWidget);
+    checkAccountActions(tester, 'profile-sign-out');
+    await shot(tester, 'profile-sign-out-confirm', pixelRatio: 2);
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(
+      MediaQuery.textScalerOf(tester.element(find.text('Sign out?'))).scale(14),
+      21,
+    );
+    checkAccountActions(tester, 'profile-sign-out');
+    await shot(tester, 'profile-sign-out-narrow');
+    tester.view.physicalSize = const Size(360, 640);
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    await tester.pumpAndSettle();
+    await tap(tester, find.text('Cancel'));
+    expect(api.token, 'profile-session');
+    await tap(tester, row);
+    await back(tester);
+    expect(api.token, 'profile-session');
+    await tap(tester, row);
+    await tester.tapAt(const Offset(12, 12));
+    await tester.pumpAndSettle();
+    expect(api.token, 'profile-session');
+    await signOut(tester);
+    expect(api.token, isNull);
+    expect(row, findsNothing);
+    expect(find.byKey(const ValueKey('profile-sign-in')), findsOneWidget);
+    await finish(tester);
+  });
+
   testWidgets(
     'account forms support registration, recovery and both social previews',
     (tester) async {
@@ -763,9 +2066,9 @@ void main() {
       await shot(tester, '21-auth-login');
       await accountTap(tester, 'auth-submit');
       expect(find.text('Enter a valid email address.'), findsOneWidget);
-      await accountTap(tester, 'auth-switch');
-      await accountEnter(tester, 'auth-name', 'Demo Viewer');
       await accountEnter(tester, 'auth-email', 'viewer@example.com');
+      await accountTap(tester, 'auth-submit');
+      await accountEnter(tester, 'auth-name', 'Demo Viewer');
       await accountEnter(tester, 'auth-password', 'demoPass123');
       await accountEnter(tester, 'auth-confirm', 'wrongPassword');
       await accountTap(tester, 'auth-submit');
@@ -779,8 +2082,10 @@ void main() {
       expect(store.user?.name, 'Demo Viewer');
       expect(store.user?.balance, 100);
       expect(store.user?.orders, isEmpty);
-      await accountTap(tester, 'profile-sign-out');
+      await signOut(tester);
       await accountTap(tester, 'profile-sign-in');
+      await accountEnter(tester, 'auth-email', 'viewer@example.com');
+      await accountTap(tester, 'auth-submit');
       await accountTap(tester, 'auth-forgot');
       await accountEnter(tester, 'auth-email', 'viewer@example.com');
       await shot(tester, '23-auth-recover');
@@ -798,11 +2103,12 @@ void main() {
       await shot(tester, '24-auth-reset');
       await accountTap(tester, 'auth-submit');
       await accountTap(tester, 'auth-reset-done');
+      await accountTap(tester, 'auth-submit');
       await accountEnter(tester, 'auth-password', 'newDemo123');
       await accountTap(tester, 'auth-submit');
       expect(store.user?.name, 'Demo Viewer');
       for (final provider in ['google', 'facebook']) {
-        await accountTap(tester, 'profile-sign-out');
+        await signOut(tester);
         await accountTap(tester, 'profile-sign-in');
         await accountTap(tester, 'auth-$provider');
         expect(find.text('Alex Morgan'), findsOneWidget);
@@ -819,10 +2125,18 @@ void main() {
     (tester) async {
       await mount(tester);
       await tap(tester, find.byKey(const ValueKey('tab-3')));
-      await accountTap(tester, 'profile-top-up');
+      final existing = AccountScope.of(
+        tester.element(find.byKey(const ValueKey('profile-name'))),
+      );
+      existing.signIn('buyer@example.com');
+      await existing.signOut();
+      await tester.pumpAndSettle();
+      await accountTap(tester, 'profile-plus');
+      await tap(tester, find.text('Coins'));
       await shot(tester, '27-store-coins');
       await accountTap(tester, 'store-continue');
       await accountEnter(tester, 'auth-email', 'buyer@example.com');
+      await accountTap(tester, 'auth-submit');
       await accountEnter(tester, 'auth-password', 'demoPass123');
       await accountTap(tester, 'auth-submit');
       expect(find.text('Checkout'), findsOneWidget);
@@ -872,7 +2186,7 @@ void main() {
   );
 
   testWidgets(
-    'subscription enables all episodes and language changes across the app',
+    'subscription enables all episodes and the app stays in English',
     (tester) async {
       await mount(tester);
       await tap(tester, find.byKey(const ValueKey('tab-3')));
@@ -908,27 +2222,30 @@ void main() {
       await tap(tester, find.byKey(const ValueKey('tab-3')));
       await accountTap(tester, 'profile-language');
       await shot(tester, '32-language');
-      await accountTap(tester, 'language-zh');
+      expect(find.byKey(const ValueKey('language-zh')), findsNothing);
+      store.setChinese(true);
+      expect(store.chinese, isFalse);
+      await accountTap(tester, 'language-en');
       expect(
         find.descendant(
           of: find.byType(LanguagePage),
-          matching: find.text('应用语言'),
+          matching: find.text('Language'),
         ),
         findsOneWidget,
       );
       await back(tester);
-      expect(find.text('订单记录'), findsOneWidget);
+      expect(find.text('Orders'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('tab-0')));
-      expect(find.text('最新'), findsOneWidget);
+      expect(find.text('New'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('tab-1')));
-      expect(find.text('探索分类'), findsOneWidget);
+      expect(find.text('Explore Genres'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('tab-2')));
-      expect(find.text('历史记录'), findsOneWidget);
+      expect(find.text('History'), findsOneWidget);
       await tap(tester, find.byKey(const ValueKey('tab-3')));
       await accountTap(tester, 'profile-language');
       await accountTap(tester, 'language-en');
       await back(tester);
-      await accountTap(tester, 'profile-sign-out');
+      await signOut(tester);
       store.signIn('another@example.com', name: 'New Account', register: true);
       expect(store.plus, isFalse);
       expect(store.user?.balance, 100);
@@ -948,6 +2265,8 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
     await accountEnter(tester, 'auth-email', 'small@example.com');
+    await accountTap(tester, 'auth-submit');
+    await accountEnter(tester, 'auth-confirm', 'demoPass123');
     await accountEnter(tester, 'auth-password', 'demoPass123');
     await accountTap(tester, 'auth-submit');
     tester.view.resetViewInsets();

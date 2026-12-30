@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'package:reelmax/src/api.dart' show ApiException;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reelmax/src/data.dart';
+import 'package:reelmax/src/design.dart' show Art;
 import 'package:reelmax/src/home.dart';
 import 'package:reelmax/src/home_video_pool.dart';
 import 'package:video_player/video_player.dart';
@@ -103,13 +105,252 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  test('preview stagger follows the video frame period', () {
+    for (final entry in {
+      41667: 20834,
+      40000: 20000,
+      33333: 16667,
+      16667: 8334,
+      0: 16667,
+    }.entries) {
+      expect(previewOffsetUs(entry.key, 0), entry.value);
+    }
+    expect(previewOffsetUs(40000, 21000), 39000);
+  });
+  testWidgets('denied previews do not retry automatically', (tester) async {
+    final pool = HomeVideoPool();
+    var requests = 0, prompts = 0;
+    pool.onLoginRequired = () => prompts++;
+    pool.resolveSource = (s, c) async {
+      requests++;
+      throw ApiException('Denied', code: s == 'a' ? 401 : 403);
+    };
+    pool.configure(['a', 'b'], {'a', 'b'});
+    await _flush(tester);
+    await tester.pump(const Duration(seconds: 10));
+    expect(requests, 2);
+    expect(prompts, 1);
+    pool.dispose();
+  });
+
   const first = 'https://example.test/first.mp4';
   const second = 'https://example.test/second.mp4';
+  for (final period in [40000, 16667]) {
+    testWidgets('only Next adjusts after sustained overlap ($period us)', (
+      tester,
+    ) async {
+      final platform = _ControlledVideoPlatform();
+      VideoPlayerPlatform.instance = platform;
+      final pool = HomeVideoPool();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      for (final i in [0, 1]) {
+        final channel = MethodChannel('reelmax/video_quality/$i');
+        messenger.setMockMethodCallHandler(
+          channel,
+          (call) async => [i == 0 ? 40000 : period, 1000000],
+        );
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      }
+      pool.resolveSource = (source, _) async => Uri.parse(source);
+      pool.configure([first, second], {first, second});
+      await _flush(tester);
+      await tester.pump(const Duration(seconds: 3));
+      expect(platform.playing[1], true);
+      await tester.pump(const Duration(seconds: 3));
+      expect(platform.playing[0], true);
+      expect(platform.playing[1], period != 40000);
+      await tester.pump(const Duration(milliseconds: 22));
+      expect(platform.playing[1], true);
+      pool.dispose();
+      await _flush(tester);
+    });
+  }
 
   setUp(() {
     TestWidgetsFlutterBinding.ensureInitialized()
         .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
+
+  testWidgets('live Android previews stagger playback and cancel on exit', (
+    tester,
+  ) async {
+    final platform = _ControlledVideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    final pool = HomeVideoPool()
+      ..resolveSource = (source, _) async => Uri.parse(source);
+    pool.configure([first, second], {first, second});
+    await _flush(tester);
+    expect(platform.sources[0]!.httpHeaders['X-ReelMax-Muted-Preview'], '1');
+    expect(pool.controllerFor(first)!.value.isPlaying, isTrue);
+    expect(pool.controllerFor(second)!.value.isPlaying, isFalse);
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(pool.controllerFor(second)!.value.isPlaying, isTrue);
+    pool.configure([], {}, releaseDelay: const Duration(milliseconds: 300));
+    await _flush(tester);
+    pool.configure([first, second], {first, second});
+    await _flush(tester);
+    expect(pool.controllerFor(second)!.value.isPlaying, isFalse);
+    pool.configure([], {}, releaseDelay: const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(platform.playing.values, everyElement(isFalse));
+    pool.dispose();
+    await _flush(tester);
+  });
+
+  testWidgets('a slow hidden source cannot block the current preview', (
+    tester,
+  ) async {
+    final platform = _ControlledVideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    final pool = HomeVideoPool();
+    final delayed = Completer<Uri>();
+    var aborted = false;
+    pool.resolveSource = (source, cancelled) async {
+      if (source != first) return Uri.parse(source);
+      unawaited(
+        cancelled.then((_) {
+          aborted = true;
+        }),
+      );
+      return delayed.future;
+    };
+    pool.configure([first], {first});
+    await _flush(tester);
+    pool.configure([second, first], {second});
+    await _flush(tester);
+    expect(pool.controllerFor(second)!.value.isPlaying, isTrue);
+    pool.configure([second], {second});
+    await _flush(tester);
+    expect(aborted, isTrue);
+    delayed.complete(Uri.parse(first));
+    await _flush(tester);
+    expect(platform.attempts, [second]);
+    pool.dispose();
+    await _flush(tester);
+  });
+
+  testWidgets('silent freeze recovers without a buffering event', (
+    tester,
+  ) async {
+    final platform = _ControlledVideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    final pool = HomeVideoPool();
+    pool.configure([first], {first});
+    await _flush(tester);
+    await tester.pump(const Duration(seconds: 20));
+    await _flush(tester);
+    expect(platform.attempts, [first, first]);
+    expect(platform.playing[1], isTrue);
+    pool.dispose();
+    await _flush(tester);
+  });
+
+  testWidgets('visible preview recovers after four failures', (tester) async {
+    VideoPlayerPlatform.instance = _ControlledVideoPlatform();
+    final pool = HomeVideoPool();
+    var attempts = 0;
+    pool.resolveSource = (source, _) async {
+      if (++attempts <= 4) throw TimeoutException('offline');
+      return Uri.parse(source);
+    };
+    pool.configure([first], {first});
+    await _flush(tester);
+    for (final seconds in [1, 2, 3, 15]) {
+      await tester.pump(Duration(seconds: seconds));
+      await _flush(tester);
+    }
+    expect(pool.controllerFor(first)!.value.isPlaying, isTrue);
+    pool.dispose();
+    await _flush(tester);
+  });
+
+  testWidgets(
+    'stuck buffered preview resumes without restarting Next or idle video',
+    (tester) async {
+      final platform = _ControlledVideoPlatform();
+      VideoPlayerPlatform.instance = platform;
+      final pool = HomeVideoPool();
+      const idle = 'https://example.test/idle.mp4';
+      pool.configure([first, second, idle], {first, second});
+      await _flush(tester);
+      final hero = pool.controllerFor(first)!;
+      await hero.seekTo(const Duration(seconds: 9));
+      for (final id in [0, 2]) {
+        platform.events[id]!.add(
+          VideoEvent(
+            eventType: VideoEventType.bufferingUpdate,
+            buffered: [
+              DurationRange(Duration.zero, const Duration(seconds: 15)),
+            ],
+          ),
+        );
+        platform.events[id]!.add(
+          VideoEvent(eventType: VideoEventType.bufferingStart),
+        );
+        platform.events[id]!.add(
+          VideoEvent(
+            eventType: VideoEventType.isPlayingStateUpdate,
+            isPlaying: false,
+          ),
+        );
+      }
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(hero.value.position, const Duration(seconds: 9));
+      expect(hero.value.isPlaying, isFalse);
+      await tester.pump(const Duration(seconds: 2));
+      expect(platform.positions[0], const Duration(milliseconds: 9001));
+      expect(hero.value.isPlaying, isTrue);
+      platform.events[0]!.add(
+        VideoEvent(eventType: VideoEventType.bufferingEnd),
+      );
+      for (var second = 10; second <= 20; second++) {
+        platform.positions[0] = Duration(seconds: second);
+        await tester.pump(const Duration(seconds: 1));
+      }
+      expect(pool.controllerFor(first), same(hero));
+      expect(platform.attempts, [first, second, idle]);
+      expect(platform.playing[1], isTrue);
+      expect(platform.playing[2], isFalse);
+      expect(platform.positions[2], Duration.zero);
+      pool.dispose();
+      await _flush(tester);
+    },
+  );
+
+  testWidgets(
+    'a seek alone is not progress and the stuck decoder is replaced at its position',
+    (tester) async {
+      final platform = _ControlledVideoPlatform();
+      VideoPlayerPlatform.instance = platform;
+      final pool = HomeVideoPool();
+      pool.configure([first, second], {first, second});
+      await _flush(tester);
+      final next = pool.controllerFor(second);
+      await pool.controllerFor(first)!.seekTo(const Duration(seconds: 7));
+      platform.events[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, const Duration(seconds: 12))],
+        ),
+      );
+      platform.events[0]!.add(
+        VideoEvent(eventType: VideoEventType.bufferingStart),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      expect(platform.positions[0], const Duration(milliseconds: 7001));
+      await tester.pump(const Duration(seconds: 10));
+      await _flush(tester);
+      expect(platform.attempts, [first, second, first]);
+      expect(platform.positions[2], const Duration(milliseconds: 7001));
+      expect(platform.playing[2], isTrue);
+      expect(pool.controllerFor(second), same(next));
+      expect(platform.events.containsKey(0), isFalse);
+      pool.dispose();
+      await _flush(tester);
+    },
+  );
 
   testWidgets('native create failure neither blocks Next nor needs navigation '
       'to recover the current video', (tester) async {
@@ -219,6 +460,44 @@ void main() {
     await _flush(tester);
   });
 
+  testWidgets('home prepares the previous preview only when swipes unlock', (
+    tester,
+  ) async {
+    const previous = 'https://example.test/previous.mp4';
+    final platform = _ControlledVideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomePage(
+            active: true,
+            openDetail: (_) {},
+            openSearch: () {},
+            items: [
+              for (final url in [first, second, previous])
+                Feature(
+                  'Test',
+                  'Drama',
+                  '',
+                  '',
+                  'battle-of-two-cities.png',
+                  url,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _flush(tester);
+    expect(platform.attempts, [first, second]);
+    await tester.tap(find.byKey(const ValueKey('next-collapse')));
+    await _flush(tester);
+    expect(platform.attempts, [first, second, previous]);
+    await tester.pumpWidget(const SizedBox());
+    await _flush(tester);
+    expect(platform.events, isEmpty);
+  });
+
   testWidgets('home replaces the poster with an actual VideoPlayer after '
       'asynchronous native initialization', (tester) async {
     final platform = _ControlledVideoPlatform(automatic: false);
@@ -253,6 +532,11 @@ void main() {
       of: find.byKey(const ValueKey('home-video-0')),
       matching: find.byType(VideoPlayer),
     );
+    final poster = find.descendant(
+      of: find.byKey(const ValueKey('home-video-0')),
+      matching: find.byType(Art),
+    );
+    expect(poster, findsOneWidget);
     expect(heroPlayer, findsNothing);
     expect(platform.events.length, 1);
     // Several frames with identical constraints should not affect readiness.
@@ -260,17 +544,18 @@ void main() {
     platform.initialize(platform.events.keys.single);
     await _flush(tester);
 
+    expect(heroPlayer, findsNWidgets(3));
+    expect(poster, findsNothing);
+    final controllers = tester
+        .widgetList<VideoPlayer>(heroPlayer)
+        .map((player) => player.controller)
+        .toSet();
     expect(
-      heroPlayer,
-      findsOneWidget,
-      reason:
-          'Successful initialization must rebuild the LayoutBuilder '
-          'content, not only mark the parent HomePage dirty.',
+      controllers,
+      hasLength(1),
+      reason: 'The preview and both blurred edges must share one controller.',
     );
-    expect(
-      tester.widget<VideoPlayer>(heroPlayer).controller.value.isPlaying,
-      isTrue,
-    );
+    expect(controllers.single.value.isPlaying, isTrue);
     expect(platform.attempts, [first]);
     await tester.pumpWidget(const SizedBox());
     await _flush(tester);

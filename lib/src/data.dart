@@ -76,11 +76,13 @@ const detailSynopsis =
     'An unexpected encounter brings two very different lives together. '
     'As family secrets come to light, loyalty and love are put to the test. '
     'Every choice draws them closer to a truth that could change everything.';
-const detailCast = [
-  (name: 'Brad Pitt', image: 'cast-brad.png'),
-  (name: 'Kerry Condon', image: 'cast-kerry.png'),
-  (name: 'Damson Idris', image: 'cast-damson.png'),
-  (name: 'Javier Bardem', image: 'cast-javier.png'),
+typedef CastMember = ({String name, String image, String roleName});
+
+const detailCast = <CastMember>[
+  (name: 'Brad Pitt', image: 'cast-brad.png', roleName: ''),
+  (name: 'Kerry Condon', image: 'cast-kerry.png', roleName: ''),
+  (name: 'Damson Idris', image: 'cast-damson.png', roleName: ''),
+  (name: 'Javier Bardem', image: 'cast-javier.png', roleName: ''),
 ];
 
 class Drama {
@@ -94,6 +96,9 @@ class Drama {
   final String id, image, description, favorites, readers;
   String get title => 'My Sister Covets MyFiancé';
   String get genre => 'Fantasy · Romance';
+  double get progress => .78;
+  String get episodeTitle => 'Episode 1';
+  String? get viewed => 'Last Viewed 2 Days Ago';
   DramaInfo get detail => DramaInfo(
     title: title,
     image: image,

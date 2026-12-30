@@ -6,6 +6,7 @@ import 'account_state.dart';
 const accountGold = Color(0xffe3c78d);
 const accountMint = Color(0xffd5e0d9);
 const accountMuted = Color(0xffa0a4a2);
+const accountDanger = Color(0xffff9e98);
 
 String numberText(int number) => number.toString().replaceAllMapped(
   RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
@@ -13,6 +14,83 @@ String numberText(int number) => number.toString().replaceAllMapped(
 );
 String dateText(DateTime date) =>
     '${date.year}.${date.month.toString().padLeft(2, '0')}.${date.day.toString().padLeft(2, '0')}';
+
+class AccountStatusContent extends StatelessWidget {
+  const AccountStatusContent({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.hint,
+    this.titleStyle,
+    this.hintStyle,
+    this.loading = false,
+    this.retry,
+  });
+
+  final String icon, title, hint;
+  final TextStyle? titleStyle, hintStyle;
+  final bool loading;
+  final VoidCallback? retry;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        width: 104,
+        height: 104,
+        alignment: Alignment.center,
+        decoration: const BoxDecoration(
+          gradient: RadialGradient(
+            colors: [Color(0x1a9dddc7), Color(0x009dddc7)],
+          ),
+        ),
+        child: loading
+            ? const SizedBox.square(
+                dimension: 26,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: accountMint,
+                ),
+              )
+            : retry != null
+            ? const Icon(Icons.refresh_rounded, size: 44, color: accountMint)
+            : ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xffeef7f4), Color(0xff8ba69e)],
+                ).createShader(bounds),
+                child: Glyph(icon, size: 62),
+              ),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        title,
+        textAlign: TextAlign.center,
+        style: titleStyle ?? type(18, weight: 650, height: 1.25, spacing: -.35),
+      ),
+      const SizedBox(height: 7),
+      Text(
+        hint,
+        textAlign: TextAlign.center,
+        style: hintStyle ?? type(13, color: accountMuted, height: 1.45),
+      ),
+      if (retry != null) ...[
+        const SizedBox(height: 24),
+        SizedBox(
+          width: 160,
+          child: AccountButton(
+            text: tr(context, 'Try again', '重试'),
+            onTap: retry,
+            secondary: true,
+          ),
+        ),
+      ],
+    ],
+  );
+}
 
 /// Account screens share the catalogue's charcoal/olive backdrop and glass.
 class AccountFrame extends StatelessWidget {
@@ -25,14 +103,18 @@ class AccountFrame extends StatelessWidget {
     this.footer,
     this.tabPage = false,
     this.scrollKey,
+    this.scrollController,
     this.body,
+    this.bodyPadding,
   });
   final String title;
   final List<Widget> children;
   final bool back, tabPage;
   final Widget? trailing, footer;
   final Key? scrollKey;
+  final ScrollController? scrollController;
   final Widget? body;
+  final EdgeInsets? bodyPadding;
 
   @override
   Widget build(BuildContext context) => Material(
@@ -66,13 +148,26 @@ class AccountFrame extends StatelessWidget {
                   children: [
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 44),
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: title == 'Reel Max'
-                            ? type(24, weight: 800, slant: -8, spacing: -1.08)
-                            : type(18, weight: 600, spacing: -.4),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: MediaQuery.sizeOf(context).width,
+                          ),
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: title == 'Reel Max'
+                                ? type(
+                                    24,
+                                    weight: 800,
+                                    slant: -8,
+                                    spacing: -1.08,
+                                  )
+                                : type(18, weight: 600, spacing: -.4),
+                          ),
+                        ),
                       ),
                     ),
                     if (back)
@@ -81,7 +176,7 @@ class AccountFrame extends StatelessWidget {
                         child: CircleControl(
                           label: tr(context, 'Back', '返回'),
                           size: 38,
-                          onTap: () => Navigator.of(context).pop(),
+                          onTap: () => Navigator.of(context).maybePop(),
                           child: const Glyph('detail-back', size: 23),
                         ),
                       ),
@@ -94,18 +189,21 @@ class AccountFrame extends StatelessWidget {
             Expanded(
               child: body != null
                   ? Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        24,
-                        8,
-                        24,
-                        tabPage
-                            ? 112
-                            : 28 + MediaQuery.paddingOf(context).bottom,
-                      ),
+                      padding:
+                          bodyPadding ??
+                          EdgeInsets.fromLTRB(
+                            24,
+                            8,
+                            24,
+                            tabPage
+                                ? 112
+                                : 28 + MediaQuery.paddingOf(context).bottom,
+                          ),
                       child: body,
                     )
                   : SingleChildScrollView(
                       key: scrollKey,
+                      controller: scrollController,
                       keyboardDismissBehavior:
                           ScrollViewKeyboardDismissBehavior.onDrag,
                       padding: EdgeInsets.fromLTRB(
@@ -150,10 +248,12 @@ class AccountCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(20),
     this.backgroundColor,
+    this.gradient,
   });
   final Widget child;
   final EdgeInsets padding;
   final Color? backgroundColor;
+  final Gradient? gradient;
   @override
   Widget build(BuildContext context) => Container(
     width: double.infinity,
@@ -162,15 +262,161 @@ class AccountCard extends StatelessWidget {
       color: backgroundColor,
       borderRadius: BorderRadius.circular(20),
       border: Border.all(color: const Color(0x20ffffff)),
-      gradient: const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0x12ffffff), Color(0x03ffffff)],
-      ),
+      gradient:
+          gradient ??
+          (backgroundColor == null
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0x12ffffff), Color(0x03ffffff)],
+                )
+              : null),
     ),
     child: child,
   );
 }
+
+Widget accountFormField(
+  String label,
+  TextEditingController controller, {
+  Key? fieldKey,
+  required bool readOnly,
+  TextInputType keyboardType = TextInputType.text,
+  TextInputAction textInputAction = TextInputAction.next,
+  Iterable<String>? autofillHints,
+  String? hint,
+  bool? obscure,
+  Widget? suffixIcon,
+  FormFieldValidator<String>? validate,
+  ValueChanged<String>? onChanged,
+}) {
+  final outline = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(12),
+    borderSide: const BorderSide(color: Color(0x24ffffff)),
+  );
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: type(12, weight: 600, color: const Color(0xffb6c0bc)),
+        ),
+        const SizedBox(height: 8),
+        Semantics(
+          label: label,
+          child: TextFormField(
+            key: fieldKey,
+            controller: controller,
+            readOnly: readOnly,
+            validator: validate,
+            onChanged: onChanged,
+            obscureText: obscure ?? false,
+            autocorrect:
+                obscure == null && keyboardType != TextInputType.emailAddress,
+            enableSuggestions: obscure == null,
+            keyboardType: keyboardType,
+            textInputAction: textInputAction,
+            autofillHints: autofillHints,
+            // Use the insets to optically center Commissioner's lowercase letters.
+            textAlignVertical: TextAlignVertical.top,
+            style: type(15, height: 1.3),
+            scrollPadding: const EdgeInsets.all(90),
+            decoration: InputDecoration(
+              filled: true,
+              fillColor: const Color(0x08ffffff),
+              hintText: hint,
+              hintStyle: type(14, color: const Color(0xff828982)),
+              contentPadding: const EdgeInsets.fromLTRB(17, 13, 17, 17),
+              border: outline,
+              enabledBorder: outline,
+              focusedBorder: outline.copyWith(
+                borderSide: const BorderSide(color: accountMint),
+              ),
+              errorMaxLines: 2,
+              errorStyle: type(11, height: 1.3, color: const Color(0xffff9b9b)),
+              suffixIcon: suffixIcon,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget accountCodeField(
+  TextEditingController code, {
+  Key? fieldKey,
+  required bool readOnly,
+  required bool sending,
+  required VoidCallback? onSend,
+  bool resend = true,
+  String? hint,
+  TextInputAction textInputAction = TextInputAction.next,
+  FormFieldValidator<String>? validate,
+  ValueChanged<String>? onChanged,
+}) => LayoutBuilder(
+  builder: (context, constraints) {
+    final inline =
+        constraints.maxWidth >=
+        64 + MediaQuery.textScalerOf(context).scale(150);
+    final sendCode = TextButton(
+      onPressed: readOnly ? null : onSend,
+      style: TextButton.styleFrom(
+        foregroundColor: accountMint,
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 2),
+        textStyle: type(13, weight: 600, height: 1.3),
+      ),
+      child: sending
+          ? const SizedBox.square(
+              dimension: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: accountMint,
+              ),
+            )
+          : Text(
+              resend
+                  ? tr(context, 'Resend', '重新发送')
+                  : tr(context, 'Send code', '发送验证码'),
+            ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        accountFormField(
+          tr(context, 'Verification code', '验证码'),
+          code,
+          fieldKey: fieldKey,
+          readOnly: readOnly,
+          keyboardType: TextInputType.number,
+          textInputAction: textInputAction,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          hint: hint,
+          validate: validate,
+          onChanged: onChanged,
+          suffixIcon: onSend != null && inline
+              ? Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(
+                      height: 20,
+                      child: VerticalDivider(
+                        width: 1,
+                        color: Color(0x30ffffff),
+                      ),
+                    ),
+                    sendCode,
+                  ],
+                )
+              : null,
+        ),
+        if (onSend != null && !inline) sendCode,
+      ],
+    );
+  },
+);
 
 class AccountButton extends StatelessWidget {
   const AccountButton({
@@ -179,10 +425,39 @@ class AccountButton extends StatelessWidget {
     required this.onTap,
     this.secondary = false,
     this.busy = false,
+    this.animateLabel = false,
   });
   final String text;
   final VoidCallback? onTap;
-  final bool secondary, busy;
+  final bool secondary, busy, animateLabel;
+
+  Widget _label(BuildContext context) {
+    final label = Text(
+      text,
+      key: animateLabel ? ValueKey(text) : null,
+      textAlign: TextAlign.center,
+      style: type(14, weight: 650, color: secondary ? ink : canvasColor),
+    );
+    if (!animateLabel || MediaQuery.disableAnimationsOf(context)) return label;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: arrive,
+      // Keep only the latest price visible, even during rapid selections.
+      layoutBuilder: (current, _) => current!,
+      transitionBuilder: (child, progress) => SlideTransition(
+        position: Tween(
+          begin: const Offset(0, .3),
+          end: Offset.zero,
+        ).animate(progress),
+        child: FadeTransition(
+          opacity: Tween(begin: .6, end: 1.0).animate(progress),
+          child: child,
+        ),
+      ),
+      child: label,
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Pressable(
     label: text,
@@ -205,20 +480,75 @@ class AccountButton extends StatelessWidget {
                     color: secondary ? ink : canvasColor,
                   ),
                 )
-              : Text(
-                  text,
-                  textAlign: TextAlign.center,
-                  style: type(
-                    14,
-                    weight: 650,
-                    color: secondary ? ink : canvasColor,
-                  ),
-                ),
+              : _label(context),
         ),
       ),
     ),
   );
 }
+
+Future<bool?> showAccountConfirmation(
+  BuildContext context, {
+  required String keyPrefix,
+  required String title,
+  required String message,
+  required String cancelText,
+  required String confirmText,
+}) => showDialog<bool>(
+  context: context,
+  builder: (context) => AlertDialog(
+    backgroundColor: const Color(0xff191f1c),
+    constraints: const BoxConstraints.tightFor(width: 352),
+    insetPadding: const EdgeInsets.all(20),
+    scrollable: true,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(28),
+      side: const BorderSide(color: Color(0x24ffffff)),
+    ),
+    titlePadding: const EdgeInsets.fromLTRB(24, 28, 24, 0),
+    title: Text(
+      title,
+      textAlign: TextAlign.center,
+      style: type(22, weight: 650, height: 1.2),
+    ),
+    contentPadding: const EdgeInsets.fromLTRB(24, 10, 24, 24),
+    content: Text(
+      message,
+      textAlign: TextAlign.center,
+      style: type(14, color: accountMuted, height: 1.5),
+    ),
+    actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+    actions: [
+      SizedBox(
+        height: (MediaQuery.textScalerOf(context).scale(14) * 2 + 20).clamp(
+          50.0,
+          double.infinity,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: AccountButton(
+                key: ValueKey('$keyPrefix-cancel'),
+                text: cancelText,
+                secondary: true,
+                onTap: () => Navigator.pop(context, false),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: AccountButton(
+                key: ValueKey('$keyPrefix-confirm'),
+                text: confirmText,
+                onTap: () => Navigator.pop(context, true),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  ),
+);
 
 class AccountRow extends StatelessWidget {
   const AccountRow({
@@ -228,13 +558,14 @@ class AccountRow extends StatelessWidget {
     required this.onTap,
     this.subtitle,
     this.trailing,
-    this.color = accountMint,
+    this.color,
+    this.showChevron = true,
   });
-  final IconData icon;
-  final String title;
+  final String icon, title;
   final String? subtitle, trailing;
   final VoidCallback onTap;
-  final Color color;
+  final Color? color;
+  final bool showChevron;
   @override
   Widget build(BuildContext context) => Pressable(
     label: title,
@@ -243,13 +574,21 @@ class AccountRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 18),
       child: Row(
         children: [
-          Icon(icon, color: const Color(0xffd4d8d4), size: 22),
+          Glyph(icon, color: color ?? const Color(0xffd4d8d4), size: 22),
           const SizedBox(width: 15),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: type(14, weight: 500, height: 1.3)),
+                Text(
+                  title,
+                  style: type(
+                    14,
+                    weight: 500,
+                    height: 1.3,
+                    color: color ?? ink,
+                  ),
+                ),
                 if (subtitle != null) ...[
                   const SizedBox(height: 5),
                   Text(
@@ -262,8 +601,10 @@ class AccountRow extends StatelessWidget {
           ),
           if (trailing != null)
             Text(trailing!, style: type(12, color: accountMuted)),
-          const SizedBox(width: 9),
-          const Icon(Icons.chevron_right, size: 18, color: accountMuted),
+          if (showChevron) ...[
+            const SizedBox(width: 9),
+            const Icon(Icons.chevron_right, size: 18, color: accountMuted),
+          ],
         ],
       ),
     ),
@@ -276,17 +617,23 @@ class AccountSegments extends StatelessWidget {
     required this.labels,
     required this.selected,
     required this.onChanged,
+    this.slideIndicator = false,
   });
   final List<String> labels;
   final int selected;
+  final bool slideIndicator;
   final ValueChanged<int> onChanged;
   @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    child: Row(
+  Widget build(BuildContext context) {
+    final style = type(18, weight: 650, spacing: -.5);
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : motion;
+    const gap = 24.0;
+    final row = Row(
       children: [
         for (var i = 0; i < labels.length; i++) ...[
-          if (i > 0) const SizedBox(width: 24),
+          if (i > 0) const SizedBox(width: gap),
           Pressable(
             label: labels[i],
             selected: selected == i,
@@ -294,34 +641,74 @@ class AccountSegments extends StatelessWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  labels[i],
-                  maxLines: 1,
-                  softWrap: false,
-                  style: type(
-                    18,
-                    weight: 650,
+                AnimatedDefaultTextStyle(
+                  duration: slideIndicator ? duration : Duration.zero,
+                  curve: Curves.easeOutCubic,
+                  style: style.copyWith(
                     color: selected == i ? ink : const Color(0xff777d78),
-                    spacing: -.5,
                   ),
+                  child: Text(labels[i], maxLines: 1, softWrap: false),
                 ),
-                const SizedBox(height: 10),
-                AnimatedContainer(
-                  duration: motion,
-                  width: 18,
-                  height: 2,
-                  decoration: BoxDecoration(
-                    color: selected == i ? ink : Colors.transparent,
-                    borderRadius: BorderRadius.circular(2),
+                SizedBox(height: slideIndicator ? 12 : 10),
+                if (!slideIndicator)
+                  AnimatedContainer(
+                    duration: duration,
+                    width: 18,
+                    height: 2,
+                    decoration: BoxDecoration(
+                      color: selected == i ? ink : Colors.transparent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                ),
               ],
             ),
           ),
         ],
       ],
-    ),
-  );
+    );
+    if (!slideIndicator || selected < 0 || selected >= labels.length) {
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: row,
+      );
+    }
+    final painter = TextPainter(
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    double center = selected * gap;
+    for (var i = 0; i <= selected; i++) {
+      painter.text = TextSpan(text: labels[i], style: style);
+      painter.layout();
+      center += painter.width * (i == selected ? .5 : 1);
+    }
+    painter.dispose();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Stack(
+        children: [
+          row,
+          AnimatedPositionedDirectional(
+            start: center - 9,
+            bottom: 0,
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            child: IgnorePointer(
+              child: Container(
+                key: const ValueKey('account-segment-indicator'),
+                width: 18,
+                height: 2,
+                decoration: BoxDecoration(
+                  color: ink,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class CoinMark extends StatelessWidget {

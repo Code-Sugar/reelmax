@@ -91,6 +91,15 @@ public class VideoPlayerPluginTest {
   }
 
   @Test
+  public void surfaceTextureWorkaroundOnlyAppliesToModernX86Devices() {
+    assertTrue(VideoPlayerPlugin.useSurfaceTexture(29, "x86"));
+    assertTrue(VideoPlayerPlugin.useSurfaceTexture(32, "x86_64"));
+    assertFalse(VideoPlayerPlugin.useSurfaceTexture(28, "x86_64"));
+    assertFalse(VideoPlayerPlugin.useSurfaceTexture(32, "arm64-v8a"));
+    assertFalse(VideoPlayerPlugin.useSurfaceTexture(32, "armeabi-v7a"));
+  }
+
+  @Test
   public void createsTextureVideoPlayer() throws Exception {
     try (MockedStatic<TextureVideoPlayer> mockedTextureVideoPlayerStatic =
         mockStatic(TextureVideoPlayer.class)) {

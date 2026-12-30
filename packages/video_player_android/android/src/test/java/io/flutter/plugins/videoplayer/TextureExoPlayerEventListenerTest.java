@@ -4,10 +4,12 @@
 
 package io.flutter.plugins.videoplayer;
 
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -33,6 +35,28 @@ public class TextureExoPlayerEventListenerTest {
   @Mock private VideoPlayerCallbacks mockCallbacks;
 
   @Rule public MockitoRule initRule = MockitoJUnit.rule();
+
+  @Test
+  public void resumedTextureInitializesAtFirstFrameOnlyOnceWithoutSignallingReady() {
+    TextureExoPlayerEventListener listener =
+        new TextureExoPlayerEventListener(mockExoPlayer, mockCallbacks, true);
+    when(mockExoPlayer.getCurrentMediaItem()).thenReturn(
+        new MediaItem.Builder().setUri("https://media/example.m3u8").setTag(12000L).build());
+    when(mockExoPlayer.getPlaybackState()).thenReturn(Player.STATE_BUFFERING);
+    when(mockExoPlayer.getDuration()).thenReturn(30000L);
+    when(mockExoPlayer.getVideoSize()).thenReturn(new VideoSize(400, 800));
+    listener.onRenderedFirstFrame();
+    verify(mockCallbacks, never()).onInitialized(400, 800, 30000L, 0);
+    when(mockExoPlayer.getCurrentPosition()).thenReturn(12000L);
+    listener.onRenderedFirstFrame();
+    verify(mockCallbacks).onInitialized(400, 800, 30000L, 0);
+    verify(mockCallbacks, never()).onPlaybackStateChanged(PlatformPlaybackState.READY);
+    listener.onRenderedFirstFrame();
+    listener.onPlaybackStateChanged(Player.STATE_READY);
+    verify(mockCallbacks).onInitialized(400, 800, 30000L, 0);
+    verify(mockCallbacks).onPlaybackStateChanged(PlatformPlaybackState.BUFFERING);
+    verify(mockCallbacks).onPlaybackStateChanged(PlatformPlaybackState.READY);
+  }
 
   @Test
   public void

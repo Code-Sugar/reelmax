@@ -495,6 +495,39 @@ void main() {
     });
 
     group('setMixWithOthers', () {
+      test(
+        'shares a pending option until it changes or the plugin resets',
+        () async {
+          final (AndroidVideoPlayer player, MockAndroidVideoPlayerApi api, _) =
+              setUpMockPlayer(playerId: 1);
+          final pending = Completer<void>();
+          when(api.setMixWithOthers(true)).thenAnswer((_) => pending.future);
+          final first = player.setMixWithOthers(true);
+          final second = player.setMixWithOthers(true);
+          pending.complete();
+          await Future.wait([first, second]);
+          await player.setMixWithOthers(true);
+          verify(api.setMixWithOthers(true)).called(1);
+          await player.setMixWithOthers(false);
+          await player.setMixWithOthers(true);
+          await player.init();
+          await player.setMixWithOthers(true);
+          verify(api.setMixWithOthers(true)).called(2);
+        },
+      );
+
+      test('retries a failed option', () async {
+        final (AndroidVideoPlayer player, MockAndroidVideoPlayerApi api, _) =
+            setUpMockPlayer(playerId: 1);
+        when(
+          api.setMixWithOthers(true),
+        ).thenAnswer((_) async => throw StateError('failed'));
+        await expectLater(player.setMixWithOthers(true), throwsStateError);
+        when(api.setMixWithOthers(true)).thenAnswer((_) async {});
+        await player.setMixWithOthers(true);
+        verify(api.setMixWithOthers(true)).called(2);
+      });
+
       test('passes true', () async {
         final (AndroidVideoPlayer player, MockAndroidVideoPlayerApi api, _) =
             setUpMockPlayer(playerId: 1);
