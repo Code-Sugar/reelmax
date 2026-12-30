@@ -537,6 +537,7 @@ void main() {
       matching: find.byType(Art),
     );
     expect(poster, findsOneWidget);
+    expect(tester.widget<Art>(poster).placeholderColor, Colors.transparent);
     expect(heroPlayer, findsNothing);
     expect(platform.events.length, 1);
     // Several frames with identical constraints should not affect readiness.

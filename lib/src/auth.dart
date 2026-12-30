@@ -293,7 +293,7 @@ class _AuthPageState extends State<AuthPage> {
       );
       return;
     }
-    final accepted = await showDialog<bool>(
+    final accepted = await showReelDialog<bool>(
       context: context,
       useRootNavigator: false,
       builder: (context) => AlertDialog(
@@ -720,6 +720,7 @@ class _AuthPageState extends State<AuthPage> {
     ];
     if (!widget.drawer) {
       return AccountFrame(
+        key: ValueKey(mode),
         title: 'Reel Max',
         scrollKey: const ValueKey('auth-scroll'),
         children: children,
@@ -786,12 +787,31 @@ class _AuthPageState extends State<AuthPage> {
               ),
               const SizedBox(height: 8),
               Flexible(
-                child: SingleChildScrollView(
-                  key: const ValueKey('auth-scroll'),
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: children,
+                child: AnimatedSize(
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : motion,
+                  alignment: Alignment.topCenter,
+                  curve: Curves.easeOutCubic,
+                  child: SingleChildScrollView(
+                    key: const ValueKey('auth-scroll'),
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+                    child: TweenAnimationBuilder<double>(
+                      key: ValueKey(mode),
+                      tween: Tween(begin: 0, end: 1),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : motion,
+                      curve: Curves.easeOutCubic,
+                      builder: (_, t, child) => Transform.translate(
+                        offset: Offset(0, 24 * (1 - t)),
+                        child: Opacity(opacity: t, child: child),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: children,
+                      ),
+                    ),
                   ),
                 ),
               ),

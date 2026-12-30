@@ -133,7 +133,7 @@ final class HlsSegmentSource implements DataSource {
     }
     if (manifest) {
       boolean advancing = window.manifestOpened();
-      boolean first = window.cache != null && window.cache.firstReady == window.ready;
+      boolean first = window.cache == null || window.cache.firstReady == window.ready;
       prefix = (first || advancing) && window.ready.getCount() != 0
           && wholeGet(spec) && spec.uri.equals(current.getUri())
           ? new VodPrefix(spec.uri, window.startPositionMs) : null;

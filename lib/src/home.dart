@@ -17,6 +17,7 @@ class HomePage extends StatefulWidget {
     this.items,
     this.onFeatureVisible,
     this.resolveSource,
+    this.takePreview,
     this.onLoginRequired,
     this.selectedFilter,
     this.onFilter,
@@ -27,6 +28,7 @@ class HomePage extends StatefulWidget {
   final VoidCallback openSearch;
   final List<Feature>? items;
   final ValueChanged<int>? onFeatureVisible;
+  final HomeVideoPool? Function()? takePreview;
   final Future<Uri> Function(String source, Future<void> cancelled)?
   resolveSource;
   final VoidCallback? onLoginRequired;
@@ -39,7 +41,8 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   List<Feature> get features => widget.items ?? catalog.features;
-  late final videos = HomeVideoPool()..addListener(refreshSwipe);
+  late final videos = (widget.takePreview?.call() ?? HomeVideoPool())
+    ..addListener(refreshSwipe);
   String filter = 'New';
   int feature = 0;
   int? visibleFeature;

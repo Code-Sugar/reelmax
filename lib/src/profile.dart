@@ -15,9 +15,11 @@ class ProfilePage extends StatelessWidget {
     super.key,
     required this.openPage,
     required this.openSearch,
+    this.entrance,
   });
   final Future<void> Function(Widget) openPage;
   final VoidCallback openSearch;
+  final Animation<double>? entrance;
 
   Future<void> protectedPage(BuildContext context, Widget page) async {
     if (!await requireAccount(context) || !context.mounted) return;
@@ -128,6 +130,7 @@ class ProfilePage extends StatelessWidget {
       title: 'Reel Max',
       back: false,
       tabPage: true,
+      entrance: entrance ?? kAlwaysCompleteAnimation,
       scrollKey: const ValueKey('profile-scroll'),
       trailing: CircleControl(
         key: const ValueKey('profile-search'),

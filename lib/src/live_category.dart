@@ -10,6 +10,7 @@ import 'detail.dart' show reelRoute;
 import 'live_catalog.dart' show remoteDrama, ApiProblem;
 import 'live_player.dart';
 import 'localization.dart';
+import 'poster.dart';
 
 class LiveCategory extends StatefulWidget {
   const LiveCategory({
@@ -21,7 +22,7 @@ class LiveCategory extends StatefulWidget {
   });
   final SnapshotController? preview;
   final ValueChanged<DramaInfo> openDetail;
-  final void Function(DramaInfo, Object)? openPoster;
+  final OpenPoster? openPoster;
   final VoidCallback? onOpenHistory;
   @override
   State<LiveCategory> createState() => _LiveCategoryState();
@@ -185,33 +186,26 @@ class _LiveCategoryState extends State<LiveCategory> {
         : remoteDrama(row);
     final duration = integer(row['durationMs']);
     final position = integer(row['positionMs']);
-    final tag =
-        source == null ||
-            widget.openPoster == null ||
-            MediaQuery.disableAnimationsOf(context)
-        ? null
-        : (source, drama.id);
+    final link = PosterLink(
+      context,
+      drama,
+      source ?? 'history',
+      openDetail: widget.openDetail,
+      openPoster: source == null ? null : widget.openPoster,
+    );
     final image = cover(
       row,
       history: history,
       duration: duration,
       position: position,
     );
-    final artwork = tag == null ? image : Hero(tag: tag, child: image);
+    final artwork = link.wrap(image);
     return Pressable(
       key: history
           ? ValueKey('history-${row['skitId']}-${row['dramaId']}')
           : null,
       label: drama.title,
-      onTap: () {
-        if (history) {
-          openHistory(row);
-        } else if (tag != null && Art.hasPreview(drama.image)) {
-          widget.openPoster!(drama, tag);
-        } else {
-          widget.openDetail(drama);
-        }
-      },
+      onTap: history ? () => openHistory(row) : link.open,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -367,6 +361,7 @@ class _LiveCategoryState extends State<LiveCategory> {
               if (seen.add(integer(row['id']))) remoteDrama(row),
           ],
           openDetail: widget.openDetail,
+          openPoster: widget.openPoster,
         ),
         reduced: MediaQuery.disableAnimationsOf(context),
       ),
@@ -422,31 +417,25 @@ class _LiveCategoryState extends State<LiveCategory> {
     return title;
   }
 
-  Widget mosaic(List<Json> rows) => Row(
+  Widget mosaic(List<PosterLink> rows) => Row(
     children: [
-      Expanded(flex: 180, child: mosaicTile(rows.first, large: true)),
+      Expanded(flex: 180, child: _PosterTile(link: rows.first, large: true)),
       if (rows.length > 1) ...[
         const SizedBox(width: 10),
         Expanded(
           flex: 145,
           child: Column(
             children: [
-              Expanded(child: mosaicTile(rows[1])),
+              Expanded(child: _PosterTile(link: rows[1])),
               if (rows.length > 2) ...[
                 const SizedBox(height: 10),
-                Expanded(child: mosaicTile(rows[2])),
+                Expanded(child: _PosterTile(link: rows[2])),
               ],
             ],
           ),
         ),
       ],
     ],
-  );
-
-  Widget mosaicTile(Json row, {bool large = false}) => _PosterTile(
-    drama: remoteDrama(row),
-    openDetail: widget.openDetail,
-    large: large,
   );
 
   Widget banner(List<Json> rows, int index) {
@@ -584,8 +573,16 @@ class _LiveCategoryState extends State<LiveCategory> {
           child: PageView.builder(
             key: PageStorageKey('mosaic-${moduleKey(module)}'),
             itemCount: (rows.length + 2) ~/ 3,
-            itemBuilder: (_, page) =>
-                mosaic(rows.skip(page * 3).take(3).toList()),
+            itemBuilder: (context, page) => mosaic([
+              for (final (i, row) in rows.indexed.skip(page * 3).take(3))
+                PosterLink(
+                  context,
+                  remoteDrama(row),
+                  (moduleKey(module), i),
+                  openDetail: widget.openDetail,
+                  openPoster: widget.openPoster,
+                ),
+            ]),
           ),
         );
       case 3:
@@ -799,7 +796,14 @@ class _LiveCategoryState extends State<LiveCategory> {
       ),
       modules: SliverList.builder(
         itemCount: modules.length,
-        itemBuilder: (_, index) => module(modules[index]),
+        itemBuilder: (_, index) => Entrance(
+          key: ValueKey(moduleKey(modules[index])),
+          step: 1 + index,
+          progress: widget.preview?.allowSnapshotting == true
+              ? kAlwaysCompleteAnimation
+              : null,
+          child: module(modules[index]),
+        ),
       ),
     );
   }
@@ -810,10 +814,12 @@ class _ModulePage extends StatelessWidget {
     required this.title,
     required this.dramas,
     required this.openDetail,
+    required this.openPoster,
   });
   final String title;
   final List<DramaInfo> dramas;
   final ValueChanged<DramaInfo> openDetail;
+  final OpenPoster? openPoster;
 
   @override
   Widget build(BuildContext context) {
@@ -846,11 +852,18 @@ class _ModulePage extends StatelessWidget {
                       onTap: () => Navigator.of(context).pop(),
                       child: const Glyph('detail-back', size: 22),
                     ),
-                    title: Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: poppins(20, weight: FontWeight.w700, height: 1.1),
+                    title: Entrance(
+                      step: 0,
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: poppins(
+                          20,
+                          weight: FontWeight.w700,
+                          height: 1.1,
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -860,10 +873,14 @@ class _ModulePage extends StatelessWidget {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                 sliver: SliverToBoxAdapter(
-                  child: LayoutBuilder(
-                    builder: (_, bounds) => _feature(
-                      dramas.first,
-                      (bounds.maxWidth * .34).clamp(0.0, 144.0),
+                  child: Entrance(
+                    step: 1,
+                    child: LayoutBuilder(
+                      builder: (context, bounds) => _feature(
+                        context,
+                        dramas.first,
+                        (bounds.maxWidth * .34).clamp(0.0, 144.0),
+                      ),
                     ),
                   ),
                 ),
@@ -883,11 +900,20 @@ class _ModulePage extends StatelessWidget {
                   crossAxisSpacing: 12,
                   childAspectRatio: .71,
                 ),
-                itemBuilder: (_, i) => _PosterTile(
-                  drama: dramas[i + offset],
-                  openDetail: openDetail,
-                  large: true,
-                  grid: true,
+                itemBuilder: (_, i) => Entrance(
+                  step: 1 + offset + i ~/ 2 + i % 2,
+                  child: _PosterTile(
+                    link: PosterLink(
+                      context,
+                      dramas[i + offset],
+                      ('more', i + offset),
+                      openDetail: openDetail,
+                      openPoster: openPoster,
+                      radius: 15,
+                    ),
+                    large: true,
+                    grid: true,
+                  ),
                 ),
               ),
             ),
@@ -897,7 +923,15 @@ class _ModulePage extends StatelessWidget {
     );
   }
 
-  Widget _feature(DramaInfo drama, double width) {
+  Widget _feature(BuildContext context, DramaInfo drama, double width) {
+    final link = PosterLink(
+      context,
+      drama,
+      ('more', 0),
+      openDetail: openDetail,
+      openPoster: openPoster,
+      radius: 11,
+    );
     // Use the same decode for the portrait and the soft light behind it.
     final frame = Size(width, width * 1.55);
     final poster = Art(
@@ -908,7 +942,7 @@ class _ModulePage extends StatelessWidget {
     );
     return Pressable(
       label: drama.title,
-      onTap: () => openDetail(drama),
+      onTap: link.open,
       child: Container(
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
@@ -1015,28 +1049,30 @@ class _ModulePage extends StatelessWidget {
                   SizedBox.fromSize(
                     size: frame,
                     child: Center(
-                      child: Transform.rotate(
-                        angle: .085,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(11),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Colors.black54,
-                                blurRadius: 16,
-                                offset: Offset(-3, 8),
-                              ),
-                            ],
-                          ),
-                          foregroundDecoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(11),
-                            border: Border.all(
-                              color: Colors.white30,
-                              width: .7,
+                      child: link.wrap(
+                        Transform.rotate(
+                          angle: .085,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(11),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black54,
+                                  blurRadius: 16,
+                                  offset: Offset(-3, 8),
+                                ),
+                              ],
                             ),
+                            foregroundDecoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                color: Colors.white30,
+                                width: .7,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: poster,
                           ),
-                          clipBehavior: Clip.antiAlias,
-                          child: poster,
                         ),
                       ),
                     ),
@@ -1053,22 +1089,21 @@ class _ModulePage extends StatelessWidget {
 
 class _PosterTile extends StatelessWidget {
   const _PosterTile({
-    required this.drama,
-    required this.openDetail,
+    required this.link,
     this.large = false,
     this.grid = false,
   });
-  final DramaInfo drama;
-  final ValueChanged<DramaInfo> openDetail;
+  final PosterLink link;
   final bool large, grid;
 
   @override
   Widget build(BuildContext context) {
+    final drama = link.drama;
     final cover = Art(
       drama.image,
       alignment: grid ? Alignment.topCenter : Alignment.center,
       scale: catalogPosterScale(drama.image),
-      previewFromCache: grid,
+      previewFromCache: true,
     );
     // Tall posters often have their own title printed behind the caption.
     final (blur, fadeStart, fadeEnd, inset) = grid
@@ -1078,75 +1113,81 @@ class _PosterTile extends StatelessWidget {
         : (3.8, .46, .77, 7.0);
     return Pressable(
       label: drama.title,
-      onTap: () => openDetail(drama),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(grid ? 15 : 10),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            cover,
-            if (drama.title.isNotEmpty) ...[
-              // Keep the two crops identical, fading in only the blurred layer.
-              ShaderMask(
-                blendMode: BlendMode.dstIn,
-                shaderCallback: (bounds) => LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: const [Colors.transparent, Colors.white],
-                  stops: [fadeStart, fadeEnd],
-                ).createShader(bounds),
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: blur,
-                    sigmaY: blur,
-                    tileMode: TileMode.clamp,
-                  ),
-                  child: cover,
-                ),
-              ),
-              Container(
-                alignment: Alignment.bottomLeft,
-                padding: EdgeInsets.all(inset),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
+      onTap: link.open,
+      child: link.wrap(
+        ClipRRect(
+          borderRadius: BorderRadius.circular(grid ? 15 : 10),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              cover,
+              if (drama.title.isNotEmpty) ...[
+                // Keep the two crops identical, fading in only the blurred layer.
+                ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (bounds) => LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      grid ? const Color(0x8c080a0a) : const Color(0x39000000),
-                      grid ? const Color(0xd9080a0a) : const Color(0x70000000),
-                    ],
-                    stops: [
-                      fadeStart,
-                      grid
-                          ? .74
-                          : large
-                          ? .84
-                          : .76,
-                      1,
-                    ],
+                    colors: const [Colors.transparent, Colors.white],
+                    stops: [fadeStart, fadeEnd],
+                  ).createShader(bounds),
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(
+                      sigmaX: blur,
+                      sigmaY: blur,
+                      tileMode: TileMode.clamp,
+                    ),
+                    child: cover,
                   ),
                 ),
-                child: Text(
-                  drama.title,
-                  maxLines: grid ? 3 : 2,
-                  overflow: TextOverflow.ellipsis,
-                  style:
-                      poppins(
-                        large ? 14 : 10,
-                        weight: grid ? FontWeight.w600 : FontWeight.w400,
-                        height: large ? 18 / 14 : 1.4,
-                        color: grid ? ink : const Color(0xffeeeeee),
-                      ).copyWith(
-                        letterSpacing: grid ? -.25 : null,
-                        shadows: const [
-                          Shadow(color: Colors.black45, blurRadius: 4),
-                        ],
-                      ),
+                Container(
+                  alignment: Alignment.bottomLeft,
+                  padding: EdgeInsets.all(inset),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.transparent,
+                        grid
+                            ? const Color(0x8c080a0a)
+                            : const Color(0x39000000),
+                        grid
+                            ? const Color(0xd9080a0a)
+                            : const Color(0x70000000),
+                      ],
+                      stops: [
+                        fadeStart,
+                        grid
+                            ? .74
+                            : large
+                            ? .84
+                            : .76,
+                        1,
+                      ],
+                    ),
+                  ),
+                  child: Text(
+                    drama.title,
+                    maxLines: grid ? 3 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style:
+                        poppins(
+                          large ? 14 : 10,
+                          weight: grid ? FontWeight.w600 : FontWeight.w400,
+                          height: large ? 18 / 14 : 1.4,
+                          color: grid ? ink : const Color(0xffeeeeee),
+                        ).copyWith(
+                          letterSpacing: grid ? -.25 : null,
+                          shadows: const [
+                            Shadow(color: Colors.black45, blurRadius: 4),
+                          ],
+                        ),
+                  ),
                 ),
-              ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

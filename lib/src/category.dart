@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'design.dart';
 import 'data.dart';
 import 'localization.dart';
+import 'poster.dart';
 
 // These bundled posters include transparent margins around the artwork.
 double catalogPosterScale(String asset) => switch (asset) {
@@ -128,11 +129,13 @@ class CategoryPage extends StatefulWidget {
   const CategoryPage({
     super.key,
     required this.openDetail,
+    this.openPoster,
     this.sections = const {},
     this.content,
     this.modules,
   });
   final ValueChanged<DramaInfo> openDetail;
+  final OpenPoster? openPoster;
   final Map<String, List<DramaInfo>> sections;
   final Widget? content;
   final Widget? modules;
@@ -593,17 +596,24 @@ class _CategoryPageState extends State<CategoryPage> {
     };
     final rows = widget.sections[slot.$1] ?? const <DramaInfo>[];
     final remote = rows.length > slot.$2 ? rows[slot.$2] : null;
+    final link = PosterLink(
+      context,
+      remote ?? DramaInfo(title: title, image: asset, posterScale: posterScale),
+      slot,
+      openDetail: widget.openDetail,
+      openPoster: widget.openPoster,
+    );
     return Pressable(
       label: remote?.title ?? title,
-      onTap: () => widget.openDetail(
-        remote ??
-            DramaInfo(title: title, image: asset, posterScale: posterScale),
-      ),
+      onTap: link.open,
       child: SizedBox.expand(
-        child: Art(
-          remote?.image.isNotEmpty == true ? remote!.image : asset,
-          scale: remote == null ? posterScale : 1,
-          radius: 10,
+        child: link.wrap(
+          Art(
+            remote?.image.isNotEmpty == true ? remote!.image : asset,
+            scale: remote == null ? posterScale : 1,
+            radius: 10,
+            previewFromCache: true,
+          ),
         ),
       ),
     );
@@ -614,73 +624,87 @@ class _CategoryPageState extends State<CategoryPage> {
     bool history = false,
     double progress = .4,
     Alignment alignment = Alignment.center,
-  }) => Pressable(
-    key: ValueKey('category-$asset'),
-    label: 'Open My Sister Covets',
-    onTap: () => widget.openDetail(
+  }) {
+    final link = PosterLink(
+      context,
       DramaInfo(title: 'My Sister Covets', image: asset, genre: 'Romance'),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        AspectRatio(
-          aspectRatio: 104 / (history ? 151 : 152),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                Art(asset, alignment: alignment, scale: 1.035),
-                if (history)
-                  Center(
-                    child: Glass(
-                      width: 33,
-                      height: 33,
-                      borderOpacity: .34,
-                      child: const Center(
-                        child: Icon(Icons.play_arrow_rounded, size: 18),
-                      ),
+      ('small', history, asset),
+      openDetail: widget.openDetail,
+      openPoster: widget.openPoster,
+    );
+    return Pressable(
+      key: ValueKey('category-$asset'),
+      label: 'Open My Sister Covets',
+      onTap: link.open,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 104 / (history ? 151 : 152),
+            child: link.wrap(
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Art(
+                      asset,
+                      alignment: alignment,
+                      scale: 1.035,
+                      previewFromCache: true,
                     ),
-                  ),
-                if (history)
-                  Positioned(
-                    left: 6,
-                    right: 6,
-                    bottom: 6,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(99),
-                      child: TweenAnimationBuilder<double>(
-                        tween: Tween(begin: 0, end: progress),
-                        duration: const Duration(milliseconds: 1080),
-                        curve: arrive,
-                        builder: (_, value, _) => LinearProgressIndicator(
-                          value: value,
-                          minHeight: 4,
-                          color: Colors.white,
-                          backgroundColor: const Color(0x5c1f2424),
+                    if (history)
+                      Center(
+                        child: Glass(
+                          width: 33,
+                          height: 33,
+                          borderOpacity: .34,
+                          child: const Center(
+                            child: Icon(Icons.play_arrow_rounded, size: 18),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
+                    if (history)
+                      Positioned(
+                        left: 6,
+                        right: 6,
+                        bottom: 6,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween(begin: 0, end: progress),
+                            duration: const Duration(milliseconds: 1080),
+                            curve: arrive,
+                            builder: (_, value, _) => LinearProgressIndicator(
+                              value: value,
+                              minHeight: 4,
+                              color: Colors.white,
+                              backgroundColor: const Color(0x5c1f2424),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'My Sister Covets',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: poppins(12, weight: FontWeight.w500, height: 16 / 12),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          'Romance',
-          style: poppins(10, height: 1.2, color: const Color(0x87e6e6e8)),
-        ),
-      ],
-    ),
-  );
+          const SizedBox(height: 4),
+          Text(
+            'My Sister Covets',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: poppins(12, weight: FontWeight.w500, height: 16 / 12),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Romance',
+            style: poppins(10, height: 1.2, color: const Color(0x87e6e6e8)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Continuous ambient light behind both the header and catalogue content.

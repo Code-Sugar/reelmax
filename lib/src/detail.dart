@@ -11,6 +11,7 @@ import 'data.dart';
 import 'design.dart';
 import 'player.dart';
 import 'localization.dart';
+import 'poster.dart';
 import 'api.dart';
 
 PageRoute<void> reelRoute(
@@ -22,18 +23,60 @@ PageRoute<void> reelRoute(
 }) => PageRouteBuilder<void>(
   opaque: player || detail,
   barrierColor: Colors.black.withValues(alpha: .2),
-  transitionDuration: reduced ? Duration.zero : pageEnterMotion,
-  reverseTransitionDuration: reduced ? Duration.zero : pageExitMotion,
+  transitionDuration: reduced
+      ? Duration.zero
+      : player || detail
+      ? pageEnterMotion
+      : contentSwitchMotion,
+  reverseTransitionDuration: reduced
+      ? Duration.zero
+      : player || detail
+      ? pageExitMotion
+      : motion,
   pageBuilder: (_, animation, secondary) => child,
-  transitionsBuilder: (_, animation, secondary, child) {
-    if (reduced) return child;
+  transitionsBuilder: (context, animation, secondary, child) {
+    if (reduced || MediaQuery.disableAnimationsOf(context)) return child;
     if (sharedPoster) {
-      return FadeTransition(
-        opacity: animation.drive(CurveTween(curve: Curves.easeOut)),
-        child: TransitionSnapshot(active: animation.isAnimating, child: child),
+      // Separate the two pages' text while the poster stays visible in the overlay.
+      return AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (_, page) => ColoredBox(
+          color: canvasColor.withValues(
+            alpha: const Interval(
+              0,
+              .34,
+              curve: Curves.easeOut,
+            ).transform(animation.value),
+          ),
+          child: Opacity(
+            opacity: const Interval(
+              .18,
+              .8,
+              curve: Curves.easeOut,
+            ).transform(animation.value),
+            child: page,
+          ),
+        ),
       );
     }
-    final t = animation.drive(CurveTween(curve: arrive));
+    if (!player && !detail) {
+      return SlideTransition(
+        textDirection: Directionality.of(context),
+        position: Tween(begin: const Offset(1, 0), end: Offset.zero)
+            .chain(CurveTween(curve: const Cubic(.24, .56, .36, 1)))
+            .animate(animation),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            boxShadow: [BoxShadow(color: Color(0x55000000), blurRadius: 22)],
+          ),
+          child: PageDepth(secondary: secondary, child: child),
+        ),
+      );
+    }
+    final t = animation.drive(
+      CurveTween(curve: player ? arrive : Curves.easeOut),
+    );
     return AnimatedBuilder(
       animation: t,
       child: detail
@@ -47,9 +90,9 @@ PageRoute<void> reelRoute(
       builder: (_, child) => Opacity(
         opacity: t.value.clamp(0, 1),
         child: Transform.translate(
-          offset: Offset(0, (player ? 28 : 16) * (1 - t.value)),
+          offset: Offset(0, (player ? 28 : 56) * (1 - t.value)),
           child: Transform.scale(
-            scale: (player ? .94 : .95) + (player ? .06 : .05) * t.value,
+            scale: 1 - (player ? .06 : .10) * (1 - t.value),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(38 * (1 - t.value)),
               child: child,
@@ -240,6 +283,7 @@ class DetailPage extends StatefulWidget {
     this.cast = const [],
     this.recommendations = const [],
     this.onRecommendation,
+    this.onRecommendationPoster,
     this.remoteEpisodes,
     this.likeCount,
     this.score,
@@ -251,6 +295,7 @@ class DetailPage extends StatefulWidget {
   final List<CastMember> cast;
   final List<DramaInfo> recommendations;
   final ValueChanged<DramaInfo>? onRecommendation;
+  final OpenPoster? onRecommendationPoster;
   final List<Json>? remoteEpisodes;
   final int? likeCount;
   final String? score;
@@ -271,6 +316,8 @@ class _DetailPageState extends State<DetailPage>
   bool showExtraEpisodes = false;
   bool liking = false;
   String? error;
+  // A related title can lead back to the same series on a new route.
+  final _recommendationSource = Object();
   late final AnimationController episodesController;
   late final CurvedAnimation episodeReveal;
 
@@ -283,30 +330,29 @@ class _DetailPageState extends State<DetailPage>
     return others + (liked ? 1 : 0);
   }
 
-  Widget _poster() {
-    final image = Art(
-      widget.drama.image,
-      key: const ValueKey('detail-poster'),
-      scale: widget.drama.posterScale,
-      eager: true,
-      previewFromCache: true,
+  Widget _poster(Widget trailer) {
+    final image = ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Art(
+            widget.drama.image,
+            key: const ValueKey('detail-poster'),
+            scale: widget.drama.posterScale,
+            eager: true,
+            previewFromCache: true,
+          ),
+          Positioned(bottom: 15, right: 14, child: trailer),
+        ],
+      ),
     );
     final tag = widget.posterTag;
-    if (tag == null) return image;
-    return Hero(
-      tag: tag,
-      flightShuttleBuilder: (_, animation, direction, from, to) =>
-          AnimatedBuilder(
-            animation: animation,
-            child: Art(widget.drama.image, eager: true, cachedOnly: true),
-            builder: (_, child) => ClipRRect(
-              borderRadius: BorderRadius.circular(10 + 12 * animation.value),
-              child: child,
-            ),
-          ),
-      child: image,
-    );
+    return tag == null ? image : Hero(tag: tag, child: image);
   }
+
+  Widget _enter(int step, Widget child) =>
+      widget.posterTag == null ? child : Entrance(step: step, child: child);
 
   @override
   void initState() {
@@ -426,7 +472,7 @@ class _DetailPageState extends State<DetailPage>
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
-    final submitted = await showDialog<bool>(
+    final submitted = await showReelDialog<bool>(
       context: context,
       useRootNavigator: false,
       builder: (_) => RatingDialog(
@@ -458,10 +504,22 @@ class _DetailPageState extends State<DetailPage>
   }
 
   Widget recommendationCard(DramaInfo drama) {
+    final open = widget.onRecommendation;
+    final poster = open == null
+        ? null
+        : PosterLink(
+            context,
+            drama,
+            _recommendationSource,
+            openDetail: open,
+            openPoster: widget.onRecommendationPoster,
+            radius: 16,
+          );
+    final cover = Art(drama.image, radius: 16, previewFromCache: true);
     final card = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        AspectRatio(aspectRatio: .72, child: Art(drama.image, radius: 16)),
+        AspectRatio(aspectRatio: .72, child: poster?.wrap(cover) ?? cover),
         const SizedBox(height: 10),
         Text(
           drama.title,
@@ -480,12 +538,11 @@ class _DetailPageState extends State<DetailPage>
         ],
       ],
     );
-    final open = widget.onRecommendation;
-    return open == null
+    return poster == null
         ? card
         : Pressable(
             key: ValueKey('detail-recommendation-${drama.id}'),
-            onTap: () => open(drama),
+            onTap: poster.open,
             child: card,
           );
   }
@@ -662,68 +719,61 @@ class _DetailPageState extends State<DetailPage>
                 children: [
                   AspectRatio(
                     aspectRatio: 434 / 431,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(22),
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          _poster(),
-                          Positioned(
-                            bottom: 15,
-                            right: 14,
-                            child: Pressable(
-                              label: 'Watch Trailer',
-                              onTap: openPlayer,
-                              child: Glass(
-                                height: 45,
-                                dark: true,
-                                borderOpacity: .08,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                ),
-                                child: Row(
-                                  children: [
-                                    const Glyph('detail-play'),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      tr(context, 'Watch Trailer'),
-                                      style: poppins(
-                                        12,
-                                        weight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                    child: _poster(
+                      Pressable(
+                        label: 'Watch Trailer',
+                        onTap: openPlayer,
+                        child: Glass(
+                          height: 45,
+                          dark: true,
+                          borderOpacity: .08,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Row(
+                            children: [
+                              const Glyph('detail-play'),
+                              const SizedBox(width: 8),
+                              Text(
+                                tr(context, 'Watch Trailer'),
+                                style: poppins(12, weight: FontWeight.w500),
                               ),
-                            ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Text(
-                    widget.drama.title,
-                    key: const ValueKey('detail-title'),
-                    style: type(24, weight: 700),
+                  _enter(
+                    1,
+                    Text(
+                      widget.drama.title,
+                      key: const ValueKey('detail-title'),
+                      style: type(24, weight: 700),
+                    ),
                   ),
                   if (widget.drama.genre.isNotEmpty) ...[
                     const SizedBox(height: 9),
-                    Text(
-                      widget.drama.genre,
-                      style: type(12, color: const Color(0xffc5c5ca)),
+                    _enter(
+                      2,
+                      Text(
+                        widget.drama.genre,
+                        style: type(12, color: const Color(0xffc5c5ca)),
+                      ),
                     ),
                   ],
                   const SizedBox(height: 9),
-                  Text(
-                    synopsis,
-                    key: const ValueKey('detail-synopsis'),
-                    maxLines: expanded ? null : 4,
-                    overflow: expanded ? null : TextOverflow.ellipsis,
-                    style: poppins(
-                      12,
-                      height: 1.5,
-                      color: const Color(0xffaaa9ad),
+                  _enter(
+                    2,
+                    Text(
+                      synopsis,
+                      key: const ValueKey('detail-synopsis'),
+                      maxLines: expanded ? null : 4,
+                      overflow: expanded ? null : TextOverflow.ellipsis,
+                      style: poppins(
+                        12,
+                        height: 1.5,
+                        color: const Color(0xffaaa9ad),
+                      ),
                     ),
                   ),
                   if (synopsis.length > 160) ...[

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show AssetBundle;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'api_response.dart';
@@ -16,6 +17,9 @@ List<Json> objects(dynamic value) => value is List
     : [];
 int integer(dynamic value) => num.tryParse('$value')?.toInt() ?? 0;
 String string(dynamic value) => value == null ? '' : '$value';
+
+Json _decodeCatalog((Uint8List, String, String) input) =>
+    decodeApiResponse(input.$1, key: input.$2, iv: input.$3);
 
 class ApiException implements Exception {
   const ApiException(this.message, {this.code});
@@ -74,6 +78,7 @@ class SkitApi {
     this.channelId = const String.fromEnvironment('API_CHANNEL_ID'),
     this.responseKey = const String.fromEnvironment('API_RESPONSE_KEY'),
     this.responseIv = const String.fromEnvironment('API_RESPONSE_IV'),
+    this.debugAssets,
   }) : client = client ?? http.Client(),
        storage = storage ?? SecureSessionStorage(),
        base = Uri.parse(
@@ -92,6 +97,27 @@ class SkitApi {
   final String channelId;
   final String responseKey;
   final String responseIv;
+  final AssetBundle? debugAssets;
+
+  late final Future<Json>? _debugConfig =
+      kDebugMode &&
+          !kIsWeb &&
+          debugAssets != null &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          responseKey.isEmpty &&
+          responseIv.isEmpty
+      ? _readDebugConfig(debugAssets!)
+      : null;
+
+  Future<Json> _readDebugConfig(AssetBundle assets) async {
+    try {
+      return object(jsonDecode(await assets.loadString('reelmax-debug.json')));
+    } on FlutterError {
+      // Test bundles and unconfigured builds can still use plain JSON.
+      return const {};
+    }
+  }
+
   String? token;
   int _tokenVersion = 0;
   String deviceId = '';
@@ -201,6 +227,43 @@ class SkitApi {
       : 'android';
   String get _sessionKey => 'session:${base.origin}:${base.path}:$packageName';
   String get _photoKey => '$_sessionKey:photo';
+  String get _previewKey => '$_sessionKey:home-preview:$channelId';
+
+  // Only a hint from the public feed. Never persist a playback URL or entitlement.
+  Future<void> rememberPreview(int skit, int episode, String cover) {
+    final uri = Uri.tryParse(cover);
+    return storage.write(
+      _previewKey,
+      jsonEncode({
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'skitId': skit,
+        'dramaId': episode,
+        if (uri != null &&
+            uri.scheme == 'https' &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty &&
+            !uri.hasQuery &&
+            !uri.hasFragment)
+          'cover': cover,
+      }),
+    );
+  }
+
+  late final Future<Json?> startupPreview = recentPreview();
+
+  Future<Json?> recentPreview() async {
+    final value = await storage.read(_previewKey);
+    if (value == null) return null;
+    final hint = object(jsonDecode(value));
+    final age = DateTime.now().millisecondsSinceEpoch - integer(hint['at']);
+    if (age < 0 ||
+        age > const Duration(minutes: 30).inMilliseconds ||
+        integer(hint['skitId']) <= 0 ||
+        integer(hint['dramaId']) <= 0) {
+      return null;
+    }
+    return hint;
+  }
 
   Future<Uint8List?> readPhoto(int id, String url) async {
     if (token == null) return null;
@@ -255,9 +318,12 @@ class SkitApi {
 
   Future<void> restore() async {
     final version = _tokenVersion;
-    final savedToken = await storage.read(_sessionKey);
-    if (version == _tokenVersion) token = savedToken;
-    deviceId = await storage.read('reelmax-install-id') ?? '';
+    final saved = await Future.wait([
+      storage.read(_sessionKey),
+      storage.read('reelmax-install-id'),
+    ]);
+    if (version == _tokenVersion) token = saved.first;
+    deviceId = saved.last ?? '';
     if (deviceId.isEmpty) {
       final random = Random.secure();
       deviceId = List.generate(
@@ -498,11 +564,20 @@ class SkitApi {
       }
       Json result;
       try {
-        result = decodeApiResponse(
-          response.bodyBytes,
-          key: responseKey,
-          iv: responseIv,
-        );
+        final bytes = response.bodyBytes;
+        final local = _debugConfig == null ? null : await _debugConfig;
+        // Avoid isolate JIT warm-up during a debug launch.
+        result =
+            !kIsWeb &&
+                !kDebugMode &&
+                _publicCatalog(path) &&
+                bytes.length >= 16384
+            ? await compute(_decodeCatalog, (bytes, responseKey, responseIv))
+            : decodeApiResponse(
+                bytes,
+                key: local?['API_RESPONSE_KEY'] ?? responseKey,
+                iv: local?['API_RESPONSE_IV'] ?? responseIv,
+              );
       } catch (_) {
         if (response.statusCode != 401 &&
             !(playback && response.statusCode == 403)) {

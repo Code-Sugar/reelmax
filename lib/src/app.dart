@@ -23,14 +23,17 @@ bool get _showPrototypeStatusBar =>
     defaultTargetPlatform == TargetPlatform.linux;
 
 class ReelMaxApp extends StatefulWidget {
-  const ReelMaxApp({super.key, this.demo = false});
+  const ReelMaxApp({super.key, this.demo = false, this.account});
   final bool demo;
+  final AccountStore? account;
   @override
   State<ReelMaxApp> createState() => _ReelMaxAppState();
 }
 
 class _ReelMaxAppState extends State<ReelMaxApp> {
-  late final account = AccountStore(api: widget.demo ? null : SkitApi());
+  late final account =
+      widget.account ??
+      AccountStore(api: widget.demo ? null : SkitApi(debugAssets: rootBundle));
   @override
   void initState() {
     super.initState();
@@ -131,7 +134,10 @@ class _PhoneStage extends StatelessWidget {
                     textScaler: TextScaler.noScaling,
                     padding: pagePadding,
                   ),
-                  child: const StartupGate(child: _AppShell()),
+                  child: const StartupGate(
+                    preloadChild: true,
+                    child: _AppShell(),
+                  ),
                 ),
               ),
             ),
@@ -171,17 +177,8 @@ class _AppShellState extends State<_AppShell> {
               key: navigator,
               observers: [heroes],
               onGenerateRoute: (_) => PageRouteBuilder<void>(
-                pageBuilder: (_, animation, secondary) => AnimatedBuilder(
-                  animation: secondary,
-                  builder: (_, child) => Transform.translate(
-                    offset: Offset(0, secondary.value * 8),
-                    child: Transform.scale(
-                      scale: 1 - secondary.value * .028,
-                      child: child,
-                    ),
-                  ),
-                  child: _Tabs(secondary),
-                ),
+                pageBuilder: (_, animation, secondary) =>
+                    PageDepth(secondary: secondary, child: _Tabs(secondary)),
                 transitionsBuilder: (_, animation, secondary, child) => child,
               ),
             ),
@@ -207,8 +204,12 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
     duration: pageEnterMotion,
     value: 1,
   );
-  var _start = (center: 0.0, stretch: 0.0);
-  double _direction = 0;
+  int _previous = 0;
+  double _start = 0;
+  double get _slide =>
+      _start +
+      (1 - _start) * const Cubic(.32, .08, .22, 1).transform(_travel.value);
+  Animation<double> _profileEntrance = kAlwaysCompleteAnimation;
   Timer? _warmup;
   bool _warming = false;
   final _preview = SnapshotController();
@@ -216,15 +217,14 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    // Join startup's catalog request even if it is still loading at first paint.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Keep the catalog request in flight, but build and snapshot it after the wipe.
+    StartupGate.revealed(context).then((_) {
       if (!mounted || tab != 0 || visited.contains(1)) return;
       final account = context
           .getInheritedWidgetOfExactType<AccountScope>()
           ?.notifier;
       if (account?.live != true) return;
       setState(() => visited.add(1));
-      // Let the catalog icons resolve under the 360 ms startup fade.
       // An early tap cancels this work and captures the live page instead.
       _warmup = Timer(const Duration(milliseconds: 120), () {
         if (tab != 0 ||
@@ -252,8 +252,18 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
     _warming = false;
     final reduced = MediaQuery.disableAnimationsOf(context);
     _preview.allowSnapshotting = next == 1 && !reduced;
-    _start = _capsule(_start, tab, _travel.value);
-    _direction = (next - tab).sign.toDouble();
+    // Reverse from the current split, even when the tab bar is tapped rapidly.
+    final split = _slide;
+    if (_travel.isAnimating && next == _previous) {
+      _previous = tab;
+      _start = 1 - split;
+    } else {
+      if (split >= .5) _previous = tab;
+      _start = 0;
+    }
+    _profileEntrance = next == 3 && !visited.contains(3) && !reduced
+        ? _travel
+        : kAlwaysCompleteAnimation;
     setState(() {
       tab = next;
       visited.add(next);
@@ -274,40 +284,108 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
     super.dispose();
   }
 
-  Widget _enterPage(BuildContext context, Widget? child) {
-    final remaining = tab == 0
-        ? 0.0
-        : 1 -
-              const Interval(
-                0,
-                .6875,
-                curve: Curves.easeOutCubic,
-              ).transform(_travel.value);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Transform.translate(
-          offset: Offset(_direction * remaining * 10, 0),
-          child: AnimatedBuilder(
-            animation: widget.secondary,
-            builder: (_, page) => TransitionSnapshot(
-              page: tab,
-              active:
-                  ((tab != 0 || detailOpen) && widget.secondary.isAnimating) ||
-                  ((tab == 3 || (tab == 1 && !AccountScope.of(context).live)) &&
-                      _travel.isAnimating),
-              child: page!,
+  Widget _tabLayer(int index, bool live) {
+    final current = index == tab;
+    final warming = index == 1 && _warming;
+    final page = switch (index) {
+      0 =>
+        live
+            ? LiveHome(
+                active: current && routeCount == 0,
+                openDetail: openDetail,
+                openPreview: (drama, link) => openDetail(drama, null, link),
+                openSearch: openSearch,
+              )
+            : HomePage(
+                openDetail: openDetail,
+                active: current && routeCount == 0,
+                openSearch: openSearch,
+              ),
+      1 =>
+        live
+            ? SnapshotWidget(
+                controller: _preview,
+                autoresize: true,
+                child: _catalog,
+              )
+            : CategoryPage(openDetail: openDetail, openPoster: openDetail),
+      2 =>
+        live
+            ? LiveListPage(
+                title: 'List',
+                path: 'skit/myCollectList',
+                library: true,
+                historyRequest: historyRequest,
+                openDetail: openDetail,
+                openPoster: openDetail,
+              )
+            : LibraryPage(openDetail: openDetail, openPoster: openDetail),
+      _ => ProfilePage(
+        openPage: openPage,
+        openSearch: openSearch,
+        entrance: _profileEntrance,
+      ),
+    };
+    return AnimatedBuilder(
+      key: ValueKey(('tab-page', index)),
+      animation: Listenable.merge([
+        if (current || index == _previous) _travel,
+        if (current) widget.secondary,
+      ]),
+      child: HeroMode(
+        enabled: current,
+        child: TickerMode(enabled: current, child: page),
+      ),
+      builder: (context, child) {
+        final leaving = !current && index == _previous && _travel.isAnimating;
+        final direction = (tab - _previous).sign;
+        final shift = warming ? 1.0 : direction * ((current ? 1 : 0) - _slide);
+        final route = widget.secondary;
+        // Wait for the source Hero to hide before capturing the route.
+        final captureRoute =
+            current &&
+            route.isAnimating &&
+            switch (index) {
+              0 => detailOpen,
+              1 || 2 => route.value > 0 && route.value < 1,
+              _ => true,
+            };
+        final captureTab =
+            current &&
+            _travel.isAnimating &&
+            !detailOpen &&
+            ((index == 3 && _profileEntrance != _travel) ||
+                (index == 1 && !live));
+        return Offstage(
+          offstage: !current && !leaving && !warming,
+          child: IgnorePointer(
+            ignoring: !current,
+            child: ExcludeFocus(
+              excluding: !current,
+              child: ExcludeSemantics(
+                excluding: !current,
+                child: FractionalTranslation(
+                  translation: Offset(shift, 0),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      TransitionSnapshot(
+                        page: index,
+                        active: captureRoute || captureTab,
+                        child: child!,
+                      ),
+                      if (leaving)
+                        ColoredBox(
+                          color: canvasColor.withValues(alpha: .28 * _slide),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            child: child,
           ),
-        ),
-        if (remaining > 0)
-          IgnorePointer(
-            child: ColoredBox(
-              color: canvasColor.withValues(alpha: remaining * .18),
-            ),
-          ),
-      ],
+        );
+      },
     );
   }
 
@@ -348,6 +426,7 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
             path: 'skit/search',
             search: true,
             openDetail: openDetail,
+            openPoster: openDetail,
           )
         : SearchPage(openDetail: openDetail, showBack: true),
   );
@@ -358,12 +437,14 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
   ]) async {
     if (detailOpen) return;
     FocusManager.instance.primaryFocus?.unfocus();
+    if (posterTag != null) _preview.allowSnapshotting = false;
     setState(() => detailOpen = true);
     await openPage(
       drama.serverId != null
           ? LiveDetail(drama: drama, posterTag: posterTag, preview: preview)
           : DetailPage(
               drama: drama,
+              posterTag: posterTag,
               cast: detailCast,
               recommendations: [searchDramas[0], searchDramas[2]],
               initialLiked: likedDramas.contains(drama.id),
@@ -382,101 +463,36 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        AnimatedBuilder(
-          animation: _travel,
-          builder: _enterPage,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              IndexedStack(
-                index: tab,
-                children: [
-                  for (var index = 0; index < 4; index++)
-                    TickerMode(
-                      enabled: tab == index,
-                      child: !visited.contains(index)
-                          ? const SizedBox.shrink()
-                          : switch (index) {
-                              0 =>
-                                AccountScope.of(context).live
-                                    ? LiveHome(
-                                        active: tab == 0 && routeCount == 0,
-                                        openDetail: openDetail,
-                                        openPreview: (drama, link) =>
-                                            openDetail(drama, null, link),
-                                        openSearch: openSearch,
-                                      )
-                                    : HomePage(
-                                        openDetail: openDetail,
-                                        active: tab == 0 && routeCount == 0,
-                                        openSearch: openSearch,
-                                      ),
-                              1 =>
-                                AccountScope.of(context).live
-                                    ? const SizedBox.shrink()
-                                    : CategoryPage(openDetail: openDetail),
-                              2 =>
-                                AccountScope.of(context).live
-                                    ? LiveListPage(
-                                        title: 'List',
-                                        path: 'skit/myCollectList',
-                                        library: true,
-                                        historyRequest: historyRequest,
-                                        openDetail: openDetail,
-                                      )
-                                    : LibraryPage(openDetail: openDetail),
-                              _ => ProfilePage(
-                                openPage: openPage,
-                                openSearch: openSearch,
-                              ),
-                            },
-                    ),
-                ],
-              ),
-              // IndexedStack skips painting hidden tabs. Paint the catalog outside
-              // the clipped viewport once so the first transition can reuse it.
-              if (visited.contains(1) && AccountScope.of(context).live)
-                Offstage(
-                  offstage: tab != 1 && !_warming,
-                  child: ExcludeFocus(
-                    excluding: tab != 1,
-                    child: ExcludeSemantics(
-                      excluding: tab != 1,
-                      child: TickerMode(
-                        enabled: tab == 1,
-                        child: FractionalTranslation(
-                          translation: _warming
-                              ? const Offset(1, 0)
-                              : Offset.zero,
-                          child: SnapshotWidget(
-                            controller: _preview,
-                            autoresize: true,
-                            child: _catalog,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+        for (final index in visited)
+          _tabLayer(index, AccountScope.of(context).live),
         Positioned(
           left: MediaQuery.sizeOf(context).width * .1,
           right: MediaQuery.sizeOf(context).width * .1,
           bottom: math.max(18, MediaQuery.paddingOf(context).bottom),
-          child: IgnorePointer(
-            ignoring: routeCount > 0,
-            child: AnimatedOpacity(
-              opacity: routeCount > 0 ? 0 : 1,
-              duration: pageExitMotion,
-              child: _TabBar(
-                selected: tab,
-                onChange: _select,
-                travel: _travel,
-                start: _start,
-              ),
-            ),
+          child: AnimatedBuilder(
+            animation: widget.secondary,
+            child: _TabBar(selected: tab, onChange: _select),
+            builder: (context, bar) {
+              final reduced = MediaQuery.disableAnimationsOf(context);
+              final covered = widget.secondary.value;
+              final hide = reduced
+                  ? (covered > 0 || routeCount > 0 ? 1.0 : 0.0)
+                  : const Interval(
+                      0,
+                      .58,
+                      curve: Curves.easeOut,
+                    ).transform(covered);
+              return IgnorePointer(
+                ignoring: routeCount > 0 || hide > 0,
+                child: Opacity(
+                  opacity: 1 - hide,
+                  child: Transform.translate(
+                    offset: Offset(0, 16 * hide),
+                    child: bar,
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ],
@@ -484,32 +500,180 @@ class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
   );
 }
 
-// Use tab slots as units so interrupted motion survives changes in bar width.
-typedef _Capsule = ({double center, double stretch});
+// The lens has its own clock so dragging never drives the page transition.
+class _TabBar extends StatefulWidget {
+  const _TabBar({required this.selected, required this.onChange});
 
-_Capsule _capsule(_Capsule start, int target, double t) {
-  if (t == 1) return (center: target.toDouble(), stretch: 0.0);
-  final distance = target - start.center;
-  final progress = const Cubic(.28, .72, .32, 1.06).transform(t);
-  final pulse = math.sin(math.pi * Curves.easeOutQuad.transform(t));
-  final stretch =
-      start.stretch * (1 - pulse) * (1 - t) +
-      .12 * pulse * math.min(1.0, distance.abs());
-  final center = start.center + distance * progress;
-  return (center: center.clamp(stretch / 2, 3 - stretch / 2), stretch: stretch);
-}
-
-class _TabBar extends StatelessWidget {
-  const _TabBar({
-    required this.selected,
-    required this.onChange,
-    required this.travel,
-    required this.start,
-  });
-  final Animation<double> travel;
-  final _Capsule start;
   final int selected;
   final ValueChanged<int> onChange;
+
+  @override
+  State<_TabBar> createState() => _TabBarState();
+}
+
+typedef _Capsule = ({double center, double stretch, double shine});
+typedef _TabIcon = ({double level, double lift});
+
+class _TabBarState extends State<_TabBar> with SingleTickerProviderStateMixin {
+  late final _move = AnimationController(vsync: this, value: 1);
+  final _drag = ValueNotifier<double?>(null);
+  late final _motion = Listenable.merge([_move, _drag]);
+  var _start = (center: 0.0, stretch: 0.0, shine: 0.0);
+  var _icons = List.filled(4, (level: 0.0, lift: 0.0));
+
+  @override
+  void didUpdateWidget(_TabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected != widget.selected) _settle(oldWidget.selected);
+  }
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    _move.dispose();
+    super.dispose();
+  }
+
+  void _settle(int previous) {
+    final dragged = _drag.value != null;
+    _start = _pose(previous);
+    _icons = List.generate(4, (i) => _iconPose(i, previous));
+    _drag.value = null;
+    final distance = (widget.selected - _start.center).abs();
+    if (MediaQuery.disableAnimationsOf(context) || (dragged && distance == 0)) {
+      _move.value = 1;
+      return;
+    }
+    _move.duration = dragged && distance <= .5
+        ? const Duration(milliseconds: 180)
+        : Duration(milliseconds: 230 + (30 * distance).round());
+    _move.forward(from: 0);
+  }
+
+  void _release({bool cancel = false}) {
+    final next = _drag.value?.round();
+    if (next == null) return;
+    if (cancel || next == widget.selected) {
+      _settle(widget.selected);
+    } else {
+      HapticFeedback.selectionClick();
+      widget.onChange(next);
+    }
+  }
+
+  // Work in tab slots so an interrupted animation also survives a width change.
+  _Capsule _pose(int target) {
+    final drag = _drag.value;
+    if (drag != null) {
+      return (
+        center: drag,
+        stretch: .12 * math.sin(math.pi * (drag - drag.round()).abs()),
+        shine: .45 * math.sin(2 * math.pi * drag),
+      );
+    }
+    final t = _move.value;
+    if (t == 1) return (center: target.toDouble(), stretch: 0.0, shine: 0.0);
+    final distance = target - _start.center;
+    final progress = const Cubic(.24, .58, .24, 1).transform(t);
+    final pulse = math.sin(math.pi * Curves.easeOutQuad.transform(t));
+    final settle = math.sin(math.pi * const Interval(.58, 1).transform(t));
+    final stretch =
+        _start.stretch * (1 - pulse) * (1 - t) +
+        (.12 * pulse - .038 * settle) * math.min(1.0, distance.abs());
+    final center = _start.center + distance * progress;
+    return (
+      center: center.clamp(stretch / 2, 3 - stretch / 2),
+      stretch: stretch,
+      shine: _start.shine * (1 - progress) + .65 * distance.sign * pulse,
+    );
+  }
+
+  _TabIcon _iconPose(int i, int target) {
+    final drag = _drag.value;
+    if (drag != null) {
+      return (level: (1 - (drag - i).abs()).clamp(0.0, 1.0), lift: 0);
+    }
+    final t = _move.value;
+    if (t == 1) return (level: i == target ? 1.0 : 0.0, lift: 0);
+    final blend = const Interval(
+      0,
+      .72,
+      curve: Curves.easeOutQuad,
+    ).transform(t);
+    final start = _icons[i];
+    final lift = i == target
+        ? math.sin(math.pi * Curves.easeOutQuad.transform(t))
+        : 0.0;
+    return (
+      level: start.level * (1 - blend) + (i == target ? blend : 0),
+      lift: start.lift * (1 - blend) + (1 - start.level) * lift,
+    );
+  }
+
+  Widget _icon(int i) {
+    const names = ['play', 'category', 'bookmark', 'profile'];
+    final muted = i == 0 ? const Color(0xff949494) : const Color(0x80ffffff);
+    return AnimatedBuilder(
+      animation: _motion,
+      builder: (_, _) {
+        final (:level, :lift) = _iconPose(i, widget.selected);
+        return Transform.translate(
+          offset: Offset(0, -1.6 * lift),
+          child: Transform.scale(
+            scale: 1 + .08 * level + .07 * lift,
+            child: Glyph(
+              '${names[i]}-active',
+              size: 28,
+              color: Color.lerp(muted, Colors.white, level),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _lens(double itemWidth) => Positioned(
+    top: 7.5,
+    bottom: 7.5,
+    left: 10,
+    width: itemWidth - 10,
+    child: AnimatedBuilder(
+      animation: _motion,
+      child: const Glass(
+        key: ValueKey('tab-selection'),
+        variant: GlassVariant.selection,
+        radius: 23,
+        borderOpacity: .12,
+        child: SizedBox.expand(),
+      ),
+      builder: (_, glass) {
+        final pose = _pose(widget.selected);
+        return Transform.translate(
+          offset: Offset(itemWidth * pose.center, 0),
+          child: Transform.scale(
+            scaleX: 1 + pose.stretch,
+            scaleY: 1 - pose.stretch * .32,
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(23),
+                gradient: RadialGradient(
+                  center: Alignment(pose.shine, -.85),
+                  radius: .9,
+                  colors: [
+                    Colors.white.withValues(alpha: pose.stretch.abs() * 1.8),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+              child: glass,
+            ),
+          ),
+        );
+      },
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => Glass(
     variant: GlassVariant.navigation,
@@ -520,112 +684,49 @@ class _TabBar extends StatelessWidget {
     child: LayoutBuilder(
       builder: (_, constraints) {
         final itemWidth = (constraints.maxWidth - 10) / 4;
-        return Stack(
-          children: [
-            Positioned(
-              top: 7.5,
-              bottom: 7.5,
-              left: 10,
-              width: itemWidth - 10,
-              child: AnimatedBuilder(
-                animation: travel,
-                child: const Glass(
-                  key: ValueKey('tab-selection'),
-                  variant: GlassVariant.selection,
-                  radius: 23,
-                  borderOpacity: .12,
-                  child: SizedBox.expand(),
-                ),
-                builder: (_, glass) {
-                  final pose = _capsule(start, selected, travel.value);
-                  final direction = (selected - start.center).sign;
-                  return Transform.translate(
-                    offset: Offset(itemWidth * pose.center, 0),
-                    child: Transform.scale(
-                      scaleX: 1 + pose.stretch,
-                      scaleY: 1 - pose.stretch * .25,
-                      child: DecoratedBox(
-                        position: DecorationPosition.foreground,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(27),
-                          gradient: RadialGradient(
-                            center: Alignment(
-                              direction * (.76 - travel.value * .62),
-                              -.85,
+        void preview(double x) {
+          final slot = ((x - 5) / itemWidth - .5).clamp(0.0, 3.0);
+          final position = MediaQuery.disableAnimationsOf(context)
+              ? slot.roundToDouble()
+              : slot;
+          if (_move.isAnimating) _move.stop();
+          _drag.value = position;
+        }
+
+        // A cancelled pointer can also end an already accepted horizontal drag.
+        return Listener(
+          onPointerCancel: (_) => _release(cancel: true),
+          child: GestureDetector(
+            excludeFromSemantics: true,
+            onHorizontalDragStart: (d) => preview(d.localPosition.dx),
+            onHorizontalDragUpdate: (d) => preview(d.localPosition.dx),
+            onHorizontalDragEnd: (_) => _release(),
+            child: Stack(
+              children: [
+                _lens(itemWidth),
+                Padding(
+                  padding: const EdgeInsets.all(5),
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < 4; i++)
+                        Expanded(
+                          child: Pressable(
+                            key: ValueKey('tab-$i'),
+                            label: tr(
+                              context,
+                              ['Today', 'Category', 'List', 'Profile'][i],
                             ),
-                            radius: .9,
-                            colors: [
-                              Colors.white.withValues(
-                                alpha: pose.stretch * 1.7,
-                              ),
-                              Colors.transparent,
-                            ],
+                            selected: i == widget.selected,
+                            onTap: () => widget.onChange(i),
+                            child: Center(child: _icon(i)),
                           ),
                         ),
-                        child: glass,
-                      ),
-                    ),
-                  );
-                },
-              ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.all(5),
-              child: Row(
-                children: [
-                  for (var i = 0; i < 4; i++)
-                    Expanded(
-                      child: Pressable(
-                        key: ValueKey('tab-$i'),
-                        label: tr(
-                          context,
-                          ['Today', 'Category', 'List', 'Profile'][i],
-                        ),
-                        selected: i == selected,
-                        onTap: () => onChange(i),
-                        child: Center(
-                          child: TweenAnimationBuilder<double>(
-                            tween: Tween(end: selected == i ? 1.0 : 0.0),
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : const Duration(milliseconds: 160),
-                            curve: Curves.easeOut,
-                            builder: (_, value, _) {
-                              final name = [
-                                'play',
-                                'category',
-                                'bookmark',
-                                'profile',
-                              ][i];
-                              return Transform.scale(
-                                scale: 1 + .08 * value,
-                                child: Stack(
-                                  children: [
-                                    if (value < 1)
-                                      Opacity(
-                                        opacity: 1 - value,
-                                        child: Glyph(
-                                          '$name-inactive',
-                                          size: 28,
-                                        ),
-                                      ),
-                                    if (value > 0)
-                                      Opacity(
-                                        opacity: value,
-                                        child: Glyph('$name-active', size: 28),
-                                      ),
-                                  ],
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
+          ),
         );
       },
     ),

@@ -81,6 +81,15 @@ public final class HlsSegmentSourceTest {
 
   @Test
   public void firstHeaderOpensDuringPlaylistAndIsConsumedOnce() throws Exception {
+    checkFirstHeader(new HlsSegmentSource.SegmentCache("first"));
+  }
+
+  @Test
+  public void previewOpensFirstHeaderWithoutSharingEpisodeCache() throws Exception {
+    checkFirstHeader(null);
+  }
+
+  private void checkFirstHeader(HlsSegmentSource.SegmentCache cache) throws Exception {
     DataSource.Factory factory = mock(DataSource.Factory.class);
     DataSource manifest = mock(DataSource.class);
     DataSource network = mock(DataSource.class);
@@ -90,7 +99,7 @@ public final class HlsSegmentSourceTest {
     when(manifest.read(any(), anyInt(), anyInt())).thenReturn(prefix.length);
     when(network.open(any())).thenReturn(123L);
     HlsSegmentSource.Window window = new HlsSegmentSource.Window();
-    window.cache = new HlsSegmentSource.SegmentCache("first");
+    window.cache = cache;
     HlsSegmentSource list = new HlsSegmentSource(factory, window, true);
     HlsSegmentSource media = new HlsSegmentSource(factory, window);
     TransferListener meter = mock(TransferListener.class);

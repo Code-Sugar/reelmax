@@ -160,7 +160,22 @@ class PreviewVideo extends StatelessWidget {
         // This same poster expands from the Next card to full screen. Keep a
         // stable image cache key throughout that size animation.
         if (controller == null)
-          Art(poster, decodeToDisplaySize: false)
+          DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: RadialGradient(
+                center: Alignment(0, -.4),
+                radius: .95,
+                colors: [Color(0xff302f34), canvasColor],
+              ),
+            ),
+            child: Art(
+              poster,
+              decodeToDisplaySize: false,
+              placeholderColor: Colors.transparent,
+              fallback: const SizedBox.shrink(),
+              eager: true,
+            ),
+          )
         else
           VideoCover(controller: controller!, fillPortrait: fullscreen),
         if (fullscreen && controller != null && !kIsWeb)

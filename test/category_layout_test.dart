@@ -90,6 +90,7 @@ void main() {
     addTearDown(api.dispose);
     addTearDown(account.dispose);
     final opened = <int?>[];
+    final flights = <Object>[];
     await tester.pumpWidget(
       RepaintBoundary(
         key: const ValueKey('styles'),
@@ -99,7 +100,13 @@ void main() {
             debugShowCheckedModeBanner: false,
             theme: ThemeData.dark(),
             home: Scaffold(
-              body: LiveCategory(openDetail: (d) => opened.add(d.serverId)),
+              body: LiveCategory(
+                openDetail: (d) => opened.add(d.serverId),
+                openPoster: (d, tag) {
+                  opened.add(d.serverId);
+                  flights.add(tag);
+                },
+              ),
             ),
           ),
         ),
@@ -180,25 +187,57 @@ void main() {
     await tester.drag(sectionAt(2), const Offset(-300, 0));
     await tester.pumpAndSettle();
     await tester.tap(inSection(2, find.text('How to Film')));
+    final sameSeries = inSection(3, find.text('How to Film'));
+    await tester.tap(sameSeries);
+    expect(flights, hasLength(3));
+    expect(flights[1], isNot(flights[2]));
     await tester.tap(inSection(3, find.text('John Wick')));
     await tester.tap(inSection(5, find.text('Play')));
     await tester.drag(sectionAt(5), const Offset(-290, 0));
     await tester.pumpAndSettle();
     await tester.tap(inSection(5, find.text('Play')));
-    expect(opened, [22, 31, 33, 51, 21]);
+    expect(opened, [22, 31, 31, 33, 51, 21]);
     for (final section in modules) {
       final entry = find.byWidgetPredicate(
         (w) => w is Pressable && w.label == 'More ${section['title']}',
       );
       await tester.tap(inSection(integer(section['style']), entry));
-      await tester.pumpAndSettle();
       final page = find.byKey(const ValueKey('module-scroll'));
+      if (section['style'] == 3) {
+        double posterY(String title) => tester
+            .getTopLeft(
+              find.descendant(
+                of: page,
+                matching: find.byWidgetPredicate(
+                  (w) => w is Pressable && w.label == title,
+                ),
+              ),
+            )
+            .dy;
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 95));
+        expect(
+          posterY('How to Film'),
+          lessThan(posterY('My Secret Agent Husband')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          posterY('How to Film'),
+          closeTo(posterY('My Secret Agent Husband'), .01),
+        );
+      } else {
+        await tester.pumpAndSettle();
+      }
       final cards = tester.widgetList<Pressable>(
         find.descendant(of: page, matching: find.byType(Pressable)),
       );
       expect(
         cards.map((w) => w.label).where((label) => label != 'Back'),
         objects(section['skits']).map((row) => row['name']),
+      );
+      expect(
+        find.descendant(of: page, matching: find.byType(Hero)),
+        findsNWidgets(objects(section['skits']).length),
       );
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
