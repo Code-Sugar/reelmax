@@ -154,6 +154,79 @@ void main() {
     },
   );
 
+  for (final current in [7, 8]) {
+    testWidgets('only the confirmed home preview can play (episode $current)', (
+      tester,
+    ) async {
+      final platform = NetworkVideo();
+      VideoPlayerPlatform.instance = platform;
+      final plays = <String>[];
+      final feed = Completer<http.Response>();
+      final api = SkitApi(
+        storage: MemorySessionStorage(),
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/skit/show')) return feed.future;
+          expect(request.url.path, endsWith('/skit/media/play'));
+          final id = request.url.queryParameters['dramaId']!;
+          plays.add(id);
+          return playbackRedirect('https://cdn/$id.m3u8');
+        }),
+      );
+      await api.rememberPreview(1, 7, 'https://cdn/cover?token=private');
+      expect(await api.recentPreview(), isNot(contains('cover')));
+      final account = AccountStore(api: api);
+      await tester.pumpWidget(
+        AccountScope(
+          store: account,
+          child: MaterialApp(
+            home: Scaffold(
+              body: LiveHome(
+                active: true,
+                openDetail: (_) {},
+                openSearch: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(plays, ['7']);
+      expect(platform.playing.values, isNot(contains(true)));
+      expect(find.byType(HomePage), findsNothing);
+      feed.complete(
+        response({
+          'tabs': [
+            {
+              'tabName': 'New',
+              'dramas': [
+                {
+                  'skitId': 1,
+                  'dramaId': current,
+                  'isLogin': 0,
+                  'cover': 'battle-of-two-cities.png',
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(plays, ['7', if (current != 7) '8']);
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(platform.events, hasLength(1));
+      final player = platform.events.keys.single;
+      expect(platform.sources[player]!.uri, 'https://cdn/$current.m3u8');
+      expect(platform.playing[player], isTrue);
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(platform.events, isEmpty);
+      account.dispose();
+      api.dispose();
+    });
+  }
+
   for (final id in [7, 60]) {
     testWidgets('settled home prepares only metadata for saved episode $id', (
       tester,

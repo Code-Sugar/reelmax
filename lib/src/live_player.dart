@@ -751,14 +751,27 @@ class _LivePlayerState extends State<LivePlayer> with WidgetsBindingObserver {
     syncControls();
   }
 
-  Widget chrome(Widget child) => IgnorePointer(
-    ignoring: !controlsVisible,
-    child: AnimatedOpacity(
-      opacity: controlsVisible ? 1 : 0,
-      duration: const Duration(milliseconds: 280),
-      child: child,
-    ),
-  );
+  Widget chrome(Widget child, {Offset hidden = const Offset(0, -.55)}) {
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : controlsVisible
+        ? motion
+        : const Duration(milliseconds: 200);
+    return IgnorePointer(
+      ignoring: !controlsVisible,
+      child: AnimatedSlide(
+        offset: controlsVisible ? Offset.zero : hidden,
+        duration: duration,
+        curve: controlsVisible ? Curves.easeOutCubic : Curves.easeIn,
+        child: AnimatedOpacity(
+          opacity: controlsVisible ? 1 : 0,
+          duration: duration,
+          child: child,
+        ),
+      ),
+    );
+  }
+
   bool loginPromptOpen = false;
   bool get needsLogin =>
       episodes.isNotEmpty &&
@@ -1681,7 +1694,7 @@ class _LivePlayerState extends State<LivePlayer> with WidgetsBindingObserver {
       }
       await Clipboard.setData(ClipboardData(text: url));
       if (mounted) {
-        await showDialog<void>(
+        await showReelDialog<void>(
           context: context,
           builder: (_) => AlertDialog(
             title: Text(tr(context, 'Share link copied', '分享链接已复制')),
@@ -2139,6 +2152,7 @@ class _LivePlayerState extends State<LivePlayer> with WidgetsBindingObserver {
                   _control(Icons.tune_rounded, quality, ink, qualityPanel),
                 ],
               ),
+              hidden: const Offset(.65, 0),
             ),
           ),
         if (error != null)
@@ -2186,6 +2200,7 @@ class _LivePlayerState extends State<LivePlayer> with WidgetsBindingObserver {
                   syncControls();
                 },
               ),
+              hidden: const Offset(0, .8),
             ),
           ),
         Positioned(

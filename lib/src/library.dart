@@ -4,11 +4,13 @@ import 'data.dart';
 import 'design.dart';
 import 'library_guest.dart';
 import 'localization.dart';
+import 'poster.dart';
 
 class LibraryPage extends StatefulWidget {
   const LibraryPage({
     super.key,
     required this.openDetail,
+    this.openPoster,
     this.entries,
     this.labels = const ['History', 'Collect'],
     this.selectedTab = 0,
@@ -21,6 +23,7 @@ class LibraryPage extends StatefulWidget {
     this.historyMode = false,
   });
   final ValueChanged<DramaInfo> openDetail;
+  final OpenPoster? openPoster;
   final List<Drama>? entries;
   final List<String> labels;
   final int selectedTab;
@@ -121,6 +124,80 @@ class _LibraryPageState extends State<LibraryPage> {
     final entries = (widget.entries ?? (collect ? collected : history))
         .where((item) => !removed.contains(item.id))
         .toList();
+    final list = entries.isEmpty
+        ? null
+        : Container(
+            constraints: BoxConstraints(minHeight: remote ? 0 : 954),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr(
+                          context,
+                          '${entries.length} short ${entries.length == 1 ? 'drama' : 'dramas'}',
+                          '${entries.length} 部短剧',
+                        ),
+                        style: type(12, color: Colors.white60),
+                      ),
+                    ),
+                    CircleControl(
+                      key: const ValueKey('list-edit'),
+                      size: 40,
+                      label: editing ? 'Done editing' : 'Edit list',
+                      onTap: widget.busy
+                          ? null
+                          : () => setState(() => editing = !editing),
+                      child: editing
+                          ? const Icon(Icons.check, size: 19, color: ink)
+                          : Glyph(
+                              'list-edit',
+                              size: 17,
+                              color: widget.busy ? Colors.white38 : ink,
+                            ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                for (var i = 0; i < entries.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 18),
+                  KeyedSubtree(
+                    key: ValueKey('${entries[i].id}-$editing'),
+                    child: _DramaRow(
+                      item: entries[i],
+                      swipeActive: swipeId == entries[i].id,
+                      onSwipeStart: widget.busy || editing
+                          ? null
+                          : () => setState(() => swipeId = entries[i].id),
+                      deleting: entries[i].id == widget.deletingId,
+                      editing: editing,
+                      collect: !isHistory,
+                      poster: PosterLink(
+                        context,
+                        entries[i].detail,
+                        ('library', activeTab, entries[i].id),
+                        openDetail: widget.openDetail,
+                        openPoster: widget.openPoster,
+                        radius: 14,
+                      ),
+                      canOpen: !editing && !widget.busy,
+                      onDelete: () {
+                        if (widget.busy) return;
+                        if (remote) {
+                          widget.onRemove?.call(entries[i].id);
+                        } else {
+                          setState(() => removed.add(entries[i].id));
+                        }
+                      },
+                    ),
+                  ),
+                ],
+                if (widget.footer != null) widget.footer!,
+              ],
+            ),
+          );
     return Material(
       color: canvasColor,
       child: Container(
@@ -165,118 +242,36 @@ class _LibraryPageState extends State<LibraryPage> {
                 ),
               ),
             ),
-            TweenAnimationBuilder<double>(
-              key: ValueKey((
-                activeTab,
-                entries.isEmpty,
-                entries.isEmpty && widget.busy,
-              )),
-              tween: Tween(begin: .35, end: 1),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-              builder: (_, value, child) =>
-                  SliverOpacity(opacity: value, sliver: child),
-              child: entries.isEmpty
-                  ? SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          bottom:
-                              74 +
-                              math.max(
-                                18.0,
-                                MediaQuery.paddingOf(context).bottom,
-                              ),
-                        ),
-                        child:
-                            widget.status ?? LibraryStatus(history: isHistory),
-                      ),
-                    )
-                  : SliverToBoxAdapter(
-                      child: Container(
-                        constraints: BoxConstraints(
-                          minHeight: remote ? 0 : 954,
-                        ),
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 112),
-                        child: Column(
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    tr(
-                                      context,
-                                      '${entries.length} short ${entries.length == 1 ? 'drama' : 'dramas'}',
-                                      '${entries.length} 部短剧',
-                                    ),
-                                    style: type(12, color: Colors.white60),
-                                  ),
-                                ),
-                                CircleControl(
-                                  key: const ValueKey('list-edit'),
-                                  size: 40,
-                                  label: editing ? 'Done editing' : 'Edit list',
-                                  onTap: widget.busy
-                                      ? null
-                                      : () =>
-                                            setState(() => editing = !editing),
-                                  child: editing
-                                      ? const Icon(
-                                          Icons.check,
-                                          size: 19,
-                                          color: ink,
-                                        )
-                                      : Glyph(
-                                          'list-edit',
-                                          size: 17,
-                                          color: widget.busy
-                                              ? Colors.white38
-                                              : ink,
-                                        ),
-                                ),
-                              ],
+            SliverLayoutBuilder(
+              builder: (context, bounds) => SliverToBoxAdapter(
+                child: TabContentSwitch(
+                  index: activeTab,
+                  child: list == null
+                      ? ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: math.max(
+                              0,
+                              bounds.viewportMainAxisExtent -
+                                  bounds.precedingScrollExtent,
                             ),
-                            const SizedBox(height: 12),
-                            for (var i = 0; i < entries.length; i++) ...[
-                              if (i > 0) const SizedBox(height: 18),
-                              KeyedSubtree(
-                                key: ValueKey('${entries[i].id}-$editing'),
-                                child: _DramaRow(
-                                  item: entries[i],
-                                  swipeActive: swipeId == entries[i].id,
-                                  onSwipeStart: widget.busy || editing
-                                      ? null
-                                      : () => setState(
-                                          () => swipeId = entries[i].id,
-                                        ),
-                                  deleting: entries[i].id == widget.deletingId,
-                                  editing: editing,
-                                  collect: !isHistory,
-                                  onOpen: () {
-                                    if (!editing && !widget.busy) {
-                                      widget.openDetail(entries[i].detail);
-                                    }
-                                  },
-                                  onDelete: () {
-                                    if (widget.busy) return;
-                                    if (remote) {
-                                      widget.onRemove?.call(entries[i].id);
-                                    } else {
-                                      setState(
-                                        () => removed.add(entries[i].id),
-                                      );
-                                    }
-                                  },
-                                ),
-                              ),
-                            ],
-                            if (widget.footer != null) widget.footer!,
-                          ],
-                        ),
-                      ),
-                    ),
+                          ),
+                          child: Padding(
+                            padding: EdgeInsets.only(
+                              bottom:
+                                  74 +
+                                  math.max(
+                                    18.0,
+                                    MediaQuery.paddingOf(context).bottom,
+                                  ),
+                            ),
+                            child:
+                                widget.status ??
+                                LibraryStatus(history: isHistory),
+                          ),
+                        )
+                      : Entrance(step: 1, child: list),
+                ),
+              ),
             ),
           ],
         ),
@@ -293,14 +288,17 @@ class _DramaRow extends StatefulWidget {
     required this.deleting,
     required this.editing,
     required this.collect,
-    required this.onOpen,
+    required this.poster,
+    required this.canOpen,
     required this.onDelete,
   });
   final Drama item;
   final bool swipeActive;
   final VoidCallback? onSwipeStart;
   final bool editing, collect, deleting;
-  final VoidCallback onOpen, onDelete;
+  final PosterLink poster;
+  final bool canOpen;
+  final VoidCallback onDelete;
   @override
   State<_DramaRow> createState() => _DramaRowState();
 }
@@ -404,19 +402,21 @@ class _DramaRowState extends State<_DramaRow> {
                   if (widget.deleting) return;
                   if (offset != 0) {
                     setState(() => offset = 0);
-                  } else {
-                    widget.onOpen();
+                  } else if (widget.canOpen) {
+                    widget.poster.open();
                   }
                 },
                 label: 'Open ${widget.item.title}',
                 child: Row(
                   children: [
-                    Art(
-                      widget.item.image,
-                      width: 112,
-                      height: 169,
-                      radius: 14,
-                      previewFromCache: true,
+                    widget.poster.wrap(
+                      Art(
+                        widget.item.image,
+                        width: 112,
+                        height: 169,
+                        radius: 14,
+                        previewFromCache: true,
+                      ),
                     ),
                     const SizedBox(width: 18),
                     Expanded(child: _copy()),

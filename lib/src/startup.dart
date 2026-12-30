@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'account_state.dart';
 import 'api.dart';
@@ -179,15 +180,28 @@ class StartupGate extends StatefulWidget {
     super.key,
     required this.child,
     this.prepare = prepareStartup,
+    this.preloadChild = false,
   });
   final Widget child;
   final Future<void> Function(BuildContext) prepare;
+  final bool preloadChild;
+
+  static Future<void> revealed(BuildContext context) =>
+      context.findAncestorStateOfType<_StartupGateState>()?.revealed.future ??
+      Future.value();
   @override
   State<StartupGate> createState() => _StartupGateState();
 }
 
 class _StartupGateState extends State<StartupGate>
     with TickerProviderStateMixin {
+  final revealed = Completer<void>();
+
+  void finish() {
+    setState(() => finished = true);
+    revealed.complete();
+  }
+
   late final entrance = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1100),
@@ -198,7 +212,7 @@ class _StartupGateState extends State<StartupGate>
         duration: const Duration(milliseconds: 360),
       )..addStatusListener((status) {
         if (status == AnimationStatus.completed && mounted) {
-          setState(() => finished = true);
+          finish();
         }
       });
   late final ambience = AnimationController(
@@ -255,11 +269,11 @@ class _StartupGateState extends State<StartupGate>
   }
 
   void revealIfReady() {
-    // Overlap the last 275 ms of the logo motion with the home fade.
+    // Overlap the end of the logo motion with the reveal of the home page.
     if (!mounted || !ready || leaving || entrance.value < .75) return;
     leaving = true;
     if (reducedMotion) {
-      setState(() => finished = true);
+      finish();
     } else {
       ambience.stop();
       exit.forward();
@@ -278,7 +292,7 @@ class _StartupGateState extends State<StartupGate>
   Widget build(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
-      if (ready)
+      if (ready || widget.preloadChild)
         ExcludeFocus(
           excluding: !finished,
           child: ExcludeSemantics(
@@ -286,300 +300,356 @@ class _StartupGateState extends State<StartupGate>
             child: IgnorePointer(ignoring: !finished, child: widget.child),
           ),
         ),
-      if (!finished)
-        Positioned.fill(
-          child: FadeTransition(
-            opacity: ReverseAnimation(
-              CurvedAnimation(parent: exit, curve: Curves.easeOut),
-            ),
-            child: Stack(
-              fit: StackFit.expand,
+      // Warm the home glass shaders behind the opaque logo, before the wipe.
+      if (!ready &&
+          widget.preloadChild &&
+          !reducedMotion &&
+          !kIsWeb &&
+          Theme.of(context).platform == TargetPlatform.android)
+        const ExcludeSemantics(
+          child: Center(
+            child: Wrap(
               children: [
-                StartupArtwork(
-                  animation: entrance,
-                  ambience: ambience,
-                  loadingMessage: tr(
-                    context,
-                    'PREPARING YOUR STORIES',
-                    '正在准备首页',
-                  ),
+                Glass(
+                  variant: GlassVariant.homePlay,
+                  width: 146,
+                  height: 46,
+                  active: true,
+                  child: Glyph('play-button'),
                 ),
+                Glass(
+                  variant: GlassVariant.homeFilter,
+                  width: 36,
+                  height: 36,
+                  child: Glyph('search'),
+                ),
+                Glass(width: 60, height: 22, child: Glyph('next')),
               ],
             ),
           ),
+        ),
+      if (!finished)
+        StartupArtwork(
+          animation: entrance,
+          ambience: ambience,
+          departure: exit,
+          onSkip: () {
+            // Shorten only the intro. Preparation and the input guard stay intact.
+            if (entrance.value < .75) {
+              entrance.animateTo(
+                1,
+                duration: Duration(
+                  milliseconds: (200 * (1 - entrance.value)).round(),
+                ),
+              );
+            }
+          },
         ),
     ],
   );
 }
 
-/// Starts at the native mark, then opens into a softly moving cinema ident.
 class StartupArtwork extends StatelessWidget {
   const StartupArtwork({
     super.key,
     this.animation = const AlwaysStoppedAnimation(1),
     this.ambience = const AlwaysStoppedAnimation(.25),
-    this.loadingMessage,
+    this.departure = const AlwaysStoppedAnimation(0),
+    this.onSkip,
   });
-  final Animation<double> animation, ambience;
-  final String? loadingMessage;
+  final Animation<double> animation, ambience, departure;
+  final VoidCallback? onSkip;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    label: 'Reel Max',
-    container: true,
-    image: true,
-    child: ExcludeSemantics(
-      child: Material(
-        color: startupBackground,
-        key: const ValueKey('startup-screen'),
-        child: AnimatedBuilder(
-          animation: Listenable.merge([animation, ambience]),
-          builder: (context, _) {
+  Widget build(BuildContext context) => RepaintBoundary(
+    key: const ValueKey('startup-screen'),
+    child: LayoutBuilder(
+      builder: (context, bounds) {
+        final size = bounds.biggest;
+        final scale = math.min(
+          1.0,
+          math.min(size.width / 310, size.height / 330),
+        );
+        final center = size.center(Offset.zero);
+        return AnimatedBuilder(
+          animation: Listenable.merge([animation, ambience, departure]),
+          child: Text(
+            'Reel Max',
+            textScaler: TextScaler.noScaling,
+            style: type(
+              50 * scale,
+              weight: 800,
+              slant: -8,
+              spacing: -2.25 * scale,
+              height: 1.18,
+            ).copyWith(inherit: false),
+          ),
+          builder: (context, title) {
             final t = animation.value;
-            final reveal = Curves.easeOutCubic.transform(t);
-            final title = const Interval(
-              .18,
-              .8,
+            final out = departure.value;
+            final rise = const Interval(
+              0,
+              .48,
               curve: Curves.easeOutCubic,
             ).transform(t);
-            final caption = const Interval(
-              .48,
-              .75,
-              curve: Curves.easeOut,
+            final spread = const Interval(
+              .06,
+              .56,
+              curve: Cubic(.22, .88, .32, 1.10),
             ).transform(t);
-            return LayoutBuilder(
-              builder: (context, bounds) {
-                final compact = bounds.maxHeight < 540;
-                final center = bounds.maxHeight * .5;
-                final markY = center - (compact ? 62 : 86) * reveal;
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    RepaintBoundary(
-                      child: CustomPaint(
-                        painter: _CinemaLightPainter(
-                          reveal: reveal,
-                          phase: ambience.value,
-                          markY: markY,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: markY - 40,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Transform.scale(
-                          scale:
-                              1 +
-                              .18 * reveal +
-                              .025 *
-                                  reveal *
-                                  math.sin(ambience.value * math.pi * 2),
-                          child: const ReelLaunchMark(),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: center + (compact ? 4 : 12) + (1 - title) * 24,
-                      left: 28,
-                      right: 28,
-                      child: Opacity(
-                        opacity: title,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text.rich(
-                            TextSpan(
-                              children: [
-                                const TextSpan(text: 'Reel'),
-                                TextSpan(
-                                  text: ' Max',
-                                  style: type(
-                                    compact ? 48 : 56,
-                                    weight: 750,
-                                    spacing: -2.8,
-                                    color: const Color(0xffffa078),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            style: type(
-                              compact ? 48 : 56,
-                              weight: 750,
-                              spacing: -2.8,
-                            ),
+            final word = const Interval(.19, .59, curve: arrive).transform(t);
+            final fade =
+                1 - const Interval(0, .32, curve: Curves.easeIn).transform(out);
+            final open = const Interval(
+              .12,
+              1,
+              curve: Cubic(.40, 0, .22, 1),
+            ).transform(out);
+            final breath = math.sin(ambience.value * math.pi * 2);
+            final origin = center.translate(
+              0,
+              -(52 + 2 * breath) * rise * scale,
+            );
+            final card = Rect.fromCenter(
+              center: origin,
+              width: (78 + 18 * rise) * scale,
+              height: (78 + 48 * rise) * scale,
+            );
+            final mark = Transform.scale(
+              scale: scale * (1 + .32 * rise + .3 * open),
+              child: const ReelLaunchMark(),
+            );
+            return CustomPaint(
+              painter: _LaunchFrames(
+                card: card,
+                spread: spread * (1 - const Interval(0, .27).transform(out)),
+                light: rise,
+                gleam: const Interval(
+                  .17,
+                  .79,
+                  curve: Curves.easeInOut,
+                ).transform(t),
+                open: open,
+                pulse: breath,
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned(
+                    top: center.dy + 32 * scale,
+                    left: 0,
+                    right: 0,
+                    child: ExcludeSemantics(
+                      excluding: t < .75 && onSkip != null,
+                      child: ClipRect(
+                        child: FractionalTranslation(
+                          translation: Offset(
+                            0,
+                            .8 * (1 - word) + .16 * (1 - fade),
+                          ),
+                          child: Opacity(
+                            opacity: word * fade,
+                            child: Center(child: title),
                           ),
                         ),
                       ),
                     ),
-                    Positioned(
-                      top: center + (compact ? 68 : 86) + (1 - caption) * 12,
-                      left: 24,
-                      right: 24,
-                      child: Opacity(
-                        opacity: caption,
-                        child: Text(
-                          'Short stories. Big feelings.',
-                          textAlign: TextAlign.center,
-                          style: type(
-                            12,
-                            weight: 450,
-                            spacing: 1.2,
-                            color: const Color(0xffafa4a4),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      bottom:
-                          math.max(MediaQuery.paddingOf(context).bottom, 16) +
-                          44,
-                      left: 0,
-                      right: 0,
-                      child: Opacity(
-                        opacity: caption,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              width: 64,
-                              height: 3,
-                              child: CustomPaint(
-                                painter: _LoadingLightPainter(ambience.value),
+                  ),
+                  Positioned.fromRect(
+                    rect: card,
+                    child: Opacity(
+                      opacity: fade,
+                      child: t < .75 && onSkip != null
+                          ? Pressable(
+                              label: tr(
+                                context,
+                                'Reel Max, skip intro',
+                                'Reel Max，跳过动画',
                               ),
-                            ),
-                            const SizedBox(height: 18),
-                            Text(
-                              loadingMessage ?? 'A LITTLE ESCAPE',
-                              style: type(
-                                8,
-                                weight: 500,
-                                spacing: 2.8,
-                                color: const Color(0xff827575),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                              onTap: onSkip,
+                              child: Center(child: mark),
+                            )
+                          : Center(child: mark),
                     ),
-                  ],
-                );
-              },
+                  ),
+                ],
+              ),
             );
           },
-        ),
-      ),
+        );
+      },
     ),
   );
 }
 
-class _CinemaLightPainter extends CustomPainter {
-  const _CinemaLightPainter({
-    required this.reveal,
-    required this.phase,
-    required this.markY,
+// Paint the opening around the live home page without blurring or copying it.
+class _LaunchFrames extends CustomPainter {
+  const _LaunchFrames({
+    required this.card,
+    required this.spread,
+    required this.light,
+    required this.gleam,
+    required this.open,
+    required this.pulse,
   });
-  final double reveal, phase, markY;
+
+  final Rect card;
+  final double spread, light, gleam, open, pulse;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, markY);
-    final pulse = math.sin(phase * math.pi * 2);
-    final glow = Rect.fromCircle(center: center, radius: size.width * .9);
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            Color.fromRGBO(132, 51, 42, (.32 + pulse * .04) * reveal),
-            const Color(0x001d1015),
-          ],
-        ).createShader(glow),
+    if (size.isEmpty || open == 1) return;
+    final screen = Offset.zero & size;
+    final front = Rect.lerp(card, screen, open)!;
+    final window = RRect.fromRectAndRadius(
+      front,
+      Radius.circular(24 * (1 - open)),
     );
-    // Fine orbital trails give the mark movement even during a slow warmup.
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    canvas.rotate(-.45);
-    canvas.scale(1, .64);
-    for (var i = 0; i < 3; i++) {
-      final radius = 100.0 + i * 30;
-      final rect = Rect.fromCircle(center: Offset.zero, radius: radius);
-      canvas.drawOval(
-        rect,
-        Paint()
-          ..color = const Color(
-            0xffffa078,
-          ).withValues(alpha: reveal * (.13 - i * .025))
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = .7,
+    final glow = Rect.fromCircle(
+      center: card.center.translate(20 * pulse - 25, -20),
+      radius: size.shortestSide * .93,
+    );
+    final backdrop = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          Color.lerp(
+            startupBackground,
+            const Color(0xff3c5d54),
+            light * (.94 + .06 * pulse),
+          )!,
+          Color.lerp(startupBackground, const Color(0xff131e1d), light)!,
+          startupBackground,
+        ],
+        stops: const [0, .54, 1],
+      ).createShader(glow);
+    if (open == 0) {
+      canvas.drawRect(screen, backdrop);
+    } else {
+      canvas.drawDRRect(
+        RRect.fromRectAndRadius(screen, Radius.zero),
+        window,
+        backdrop,
       );
-      canvas.drawArc(
-        rect,
-        phase * math.pi * 2 + i * 2.1,
-        .7,
+    }
+
+    final paint = Paint();
+    const rim = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [
+        Color(0xffffffff),
+        Color(0xd1ecfff9),
+        Color(0x51d0e2de),
+        Color(0x26ffffff),
+        Color(0xc1bafae8),
+        Color(0xffedfffa),
+      ],
+      stops: [0, .14, .35, .58, .89, 1],
+    );
+    if (spread > 0) {
+      for (final side in [-1, 1]) {
+        canvas.save();
+        canvas.translate(
+          card.center.dx + side * card.width * .57 * spread,
+          card.center.dy + card.height * .09 * spread,
+        );
+        canvas.rotate(side * .235 * spread);
+        final rect = Rect.fromCenter(
+          center: Offset.zero,
+          width: card.width * .88,
+          height: card.height * .87,
+        );
+        final pane = RRect.fromRectAndRadius(rect, const Radius.circular(19));
+        paint
+          ..color = Colors.white.withValues(alpha: spread.clamp(0, 1))
+          ..style = PaintingStyle.fill
+          ..shader = const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              Color(0xffb0c5be),
+              Color(0xff435852),
+              Color(0xff15211f),
+              Color(0xff4b776b),
+            ],
+            stops: [0, .23, .65, 1],
+          ).createShader(rect);
+        canvas.drawRRect(pane, paint);
+        canvas.drawRRect(
+          pane,
+          paint
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..shader = rim.createShader(rect),
+        );
+        canvas.restore();
+      }
+      canvas.drawShadow(
+        Path()..addRRect(window),
+        Colors.black.withValues(alpha: .78 * spread),
+        10,
         false,
-        Paint()
-          ..shader = const SweepGradient(
-            colors: [Color(0x00ff825d), Color(0xffffba95), Color(0x00ff825d)],
-          ).createShader(rect)
-          ..color = Colors.white.withValues(alpha: reveal)
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeWidth = 1.6,
-      );
-      final angle = phase * math.pi * 2 + i * 2.1 + .7;
-      canvas.drawCircle(
-        Offset(math.cos(angle) * radius, math.sin(angle) * radius),
-        2 - i * .35,
-        Paint()..color = const Color(0xffffba95).withValues(alpha: reveal * .8),
       );
     }
-    canvas.restore();
-    // Sparse pin lights, rather than a full-screen particle effect.
-    for (var i = 0; i < 16; i++) {
-      final x = size.width * ((i * .618 + .12) % 1);
-      final y = size.height * (.18 + ((i * .381 + phase * .025) % .62));
-      final alpha =
-          (.08 + .12 * (1 + math.sin(phase * math.pi * 2 + i)) / 2) * reveal;
-      canvas.drawCircle(
-        Offset(x, y),
-        i % 3 == 0 ? 1.2 : .7,
-        Paint()..color = const Color(0xffffcbb3).withValues(alpha: alpha),
-      );
+
+    paint
+      ..style = PaintingStyle.fill
+      ..color = Colors.white.withValues(alpha: 1 - open)
+      ..shader = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          for (final color in const [
+            Color(0xffe9fbf5),
+            Color(0xff789e93),
+            Color(0xff2d4943),
+            Color(0xff142421),
+            Color(0xff7abfab),
+          ])
+            Color.lerp(const Color(0xff24302f), color, light)!,
+        ],
+        stops: const [0, .19, .46, .74, 1],
+      ).createShader(front);
+    canvas.drawRRect(window, paint);
+    if (gleam > 0 && gleam < 1 && open == 0) {
+      final beam = card.shift(Offset((gleam * 2.6 - 1.3) * card.width, 0));
+      paint.shader = const LinearGradient(
+        begin: Alignment(-1, -.3),
+        end: Alignment(1, .3),
+        colors: [
+          Color(0x00ffffff),
+          Color(0x40ffffff),
+          Color(0x0affffff),
+          Color(0x00ffffff),
+        ],
+        stops: [0, .43, .65, 1],
+      ).createShader(beam);
+      canvas.drawRRect(window, paint);
     }
+    canvas.drawRRect(
+      window.deflate(2),
+      paint
+        ..style = PaintingStyle.stroke
+        ..color = Colors.white.withValues(alpha: .24 * light * (1 - open))
+        ..strokeWidth = 3.8
+        ..shader = rim.createShader(front),
+    );
+    canvas.drawRRect(
+      window.deflate(.65),
+      paint
+        ..color = Colors.white.withValues(alpha: 1 - open)
+        ..strokeWidth = 1.3,
+    );
   }
 
   @override
-  bool shouldRepaint(_CinemaLightPainter old) =>
-      old.reveal != reveal || old.phase != phase || old.markY != markY;
-}
-
-class _LoadingLightPainter extends CustomPainter {
-  const _LoadingLightPainter(this.phase);
-  final double phase;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final track = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(2),
-    );
-    canvas.drawRRect(track, Paint()..color = const Color(0xff382727));
-    canvas.save();
-    canvas.clipRRect(track);
-    final x = phase * (size.width + 28) - 28;
-    final rect = Rect.fromLTWH(x, 0, 28, size.height);
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = const LinearGradient(
-          colors: [Color(0x00ff9974), Color(0xffffba95), Color(0x00ff9974)],
-        ).createShader(rect),
-    );
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_LoadingLightPainter old) => old.phase != phase;
+  bool shouldRepaint(_LaunchFrames old) =>
+      old.card != card ||
+      old.light != light ||
+      old.spread != spread ||
+      old.gleam != gleam ||
+      old.open != open ||
+      old.pulse != pulse;
 }
 
 class ReelLaunchMark extends StatelessWidget {
@@ -596,26 +666,7 @@ class _LaunchMarkPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.save();
-    canvas.scale(size.width / 80, size.height / 80);
-    const rect = Rect.fromLTWH(1, 1, 78, 78);
-    final shape = RRect.fromRectAndRadius(rect, const Radius.circular(25));
-    canvas.drawRRect(
-      shape,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xffffc4a0), Color(0xffff9068), Color(0xffd95240)],
-          stops: [0, .45, 1],
-        ).createShader(rect),
-    );
-    canvas.drawRRect(
-      shape.deflate(.5),
-      Paint()
-        ..color = const Color(0x70ffe0ce)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
+    canvas.translate(size.width / 2 - 40, size.height / 2 - 40);
     final play = Path()
       ..moveTo(34, 25)
       ..cubicTo(32, 24, 30, 25, 30, 28)
@@ -624,7 +675,17 @@ class _LaunchMarkPainter extends CustomPainter {
       ..lineTo(56, 43)
       ..cubicTo(58, 41, 58, 39, 56, 37)
       ..close();
-    canvas.drawPath(play, Paint()..color = const Color(0xff361914));
+    canvas.drawShadow(play, const Color(0x9906110f), 3, false);
+    canvas.drawPath(
+      play,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Colors.white, Color(0xfff7fffc), Color(0xffb4d3ca)],
+          stops: [0, .5, 1],
+        ).createShader(play.getBounds()),
+    );
     canvas.restore();
   }
 

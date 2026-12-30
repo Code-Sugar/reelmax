@@ -9,10 +9,12 @@ import 'data.dart';
 import 'design.dart';
 import 'detail.dart';
 import 'home.dart';
+import 'home_video_pool.dart';
 import 'localization.dart';
 import 'library_guest.dart';
 import 'library.dart';
 import 'live_player.dart';
+import 'poster.dart';
 export 'auth.dart' show requireAccount;
 export 'live_category.dart';
 
@@ -187,6 +189,9 @@ class LiveHome extends StatefulWidget {
 
 class _LiveHomeState extends State<LiveHome> {
   final _links = <String, PreviewSource>{};
+  HomeVideoPool? _starting;
+  String? _startingKey, _startingIdentity;
+  bool _waitingForFeed = true;
   PreviewSource? _resume;
   Timer? _resumeTimer;
   String? filter;
@@ -196,7 +201,77 @@ class _LiveHomeState extends State<LiveHome> {
   String _videoKey(int skit, int episode, int user) => '$skit/$episode/$user';
 
   @override
+  void initState() {
+    super.initState();
+    if (widget.active) {
+      final account = context
+          .getInheritedWidgetOfExactType<AccountScope>()!
+          .notifier!;
+      _prepareFirstPreview(account).ignore();
+    }
+  }
+
+  // Race a fresh authorization against the public feed. Keep the decoder paused
+  // and off screen until the feed confirms the episode and the current session.
+  Future<void> _prepareFirstPreview(AccountStore account) async {
+    final api = account.api!;
+    if (api.peekCachedGet('skit/show') != null) return;
+    final hint = await api.startupPreview;
+    if (hint == null || !mounted || !_waitingForFeed || !widget.active) return;
+    final cover = string(hint['cover']);
+    if (cover.isNotEmpty) {
+      precacheImage(NetworkImage(cover), context, onError: (_, _) {}).ignore();
+    }
+    if (account.restoring) await account.prepareSession();
+    if (!mounted || !_waitingForFeed || !widget.active) return;
+    final skit = integer(hint['skitId']), id = integer(hint['dramaId']);
+    final key = _videoKey(skit, id, account.user?.id ?? 0);
+    _startingKey = key;
+    _startingIdentity = api.catalogIdentity('skit/dramaList');
+    _starting = HomeVideoPool()
+      ..resolveSource = ((_, cancelled) => _resolve(api, key, hint, cancelled))
+      ..configure([key], {});
+  }
+
+  void _discardPreview() {
+    if (_starting == null) return;
+    _links.remove(_startingKey);
+    _starting?.dispose();
+    _starting = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveHome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.active) _discardPreview();
+  }
+
+  Future<Uri> _resolve(
+    SkitApi api,
+    String source,
+    Json entry,
+    Future<void> cancelled,
+  ) async {
+    final skit = integer(entry['skitId']);
+    final id = integer(entry['dramaId']);
+    final identity = api.catalogIdentity('skit/dramaList');
+    _links.remove(source);
+    final uri = await api.playbackUri(skit, id, cancelled: cancelled);
+    if (mounted &&
+        widget.active &&
+        widget.openPreview != null &&
+        identity == api.catalogIdentity('skit/dramaList') &&
+        integer(entry['needPay']) == 0 &&
+        integer(entry['isLogin']) == 0) {
+      if (_links.length >= 3) _links.remove(_links.keys.first);
+      _links[source] = PreviewSource(skit, id, uri, identity);
+    }
+    return uri;
+  }
+
+  @override
   void dispose() {
+    _discardPreview();
     _resumeTimer?.cancel();
     super.dispose();
   }
@@ -315,7 +390,16 @@ class _LiveHomeState extends State<LiveHome> {
   @override
   Widget build(BuildContext context) => ApiView(
     cachePath: 'skit/show',
-    load: (api) => api.cachedGet('skit/show'),
+    load: (api) async {
+      try {
+        return await api.cachedGet('skit/show');
+      } catch (_) {
+        _discardPreview();
+        rethrow;
+      } finally {
+        _waitingForFeed = false;
+      }
+    },
     builder: (data, refresh) {
       final tabs =
           objects(object(data)['tabs'])
@@ -331,6 +415,7 @@ class _LiveHomeState extends State<LiveHome> {
         tab?['dramas'],
       ).where((v) => integer(v['skitId']) > 0).toList();
       if (entries.isEmpty) {
+        _discardPreview();
         return AccountFrame(
           title: 'Reel Max',
           back: false,
@@ -376,6 +461,18 @@ class _LiveHomeState extends State<LiveHome> {
 
       return HomePage(
         key: ValueKey(selected),
+        takePreview: () {
+          if (!widget.active ||
+              _startingKey != video(entries.first) ||
+              integer(entries.first['needPay']) != 0 ||
+              integer(entries.first['isLogin']) != 0 ||
+              _startingIdentity != api.catalogIdentity('skit/dramaList')) {
+            _discardPreview();
+          }
+          final pool = _starting;
+          _starting = null;
+          return pool;
+        },
         onLoginRequired: () async {
           if (mounted &&
               widget.active &&
@@ -412,18 +509,19 @@ class _LiveHomeState extends State<LiveHome> {
         onFeatureVisible: (index) => checkPreview(entries[index]),
         resolveSource: (source, cancelled) async {
           final entry = entries.firstWhere((e) => video(e) == source);
-          final skit = integer(entry['skitId']);
-          final id = integer(entry['dramaId']);
-          final identity = api.catalogIdentity('skit/dramaList');
-          _links.remove(source);
-          final uri = await api.playbackUri(skit, id, cancelled: cancelled);
+          final uri = await _resolve(api, source, entry, cancelled);
           if (mounted &&
-              widget.active &&
-              widget.openPreview != null &&
+              entry == entries.first &&
+              tab == tabs.first &&
               integer(entry['needPay']) == 0 &&
               integer(entry['isLogin']) == 0) {
-            if (_links.length >= 3) _links.remove(_links.keys.first);
-            _links[source] = PreviewSource(skit, id, uri, identity);
+            api
+                .rememberPreview(
+                  integer(entry['skitId']),
+                  integer(entry['dramaId']),
+                  string(entry['cover']),
+                )
+                .ignore();
           }
           return uri;
         },
@@ -525,6 +623,7 @@ class LiveListPage extends StatefulWidget {
     required this.title,
     required this.path,
     required this.openDetail,
+    this.openPoster,
     this.query = const {},
     this.search = false,
     this.library = false,
@@ -535,6 +634,7 @@ class LiveListPage extends StatefulWidget {
   final bool search, library;
   final int historyRequest;
   final ValueChanged<DramaInfo> openDetail;
+  final OpenPoster? openPoster;
   @override
   State<LiveListPage> createState() => _LiveListPageState();
 }
@@ -775,6 +875,7 @@ class _LiveListPageState extends State<LiveListPage> {
                 : (value) => changeLibraryTab(const [2, 0, 1][value]),
             onRemove: removeItem,
             openDetail: widget.openDetail,
+            openPoster: widget.openPoster,
             status: !store.signedIn
                 ? LibraryGuest(
                     liked: tab == 1,
@@ -887,19 +988,35 @@ class _LiveListPageState extends State<LiveListPage> {
           ),
 
         const SizedBox(height: 18),
-        for (final entry in entries)
+        for (final (index, entry) in entries.indexed)
           Builder(
             builder: (context) {
               final d = remoteDrama(
                 entry.containsKey('skit') ? object(entry['skit']) : entry,
               );
+              final poster = PosterLink(
+                context,
+                d,
+                ('search', index),
+                openDetail: widget.openDetail,
+                openPoster: widget.openPoster,
+                radius: 12,
+              );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 18),
                 child: Pressable(
-                  onTap: () => widget.openDetail(d),
+                  onTap: poster.open,
                   child: Row(
                     children: [
-                      Art(d.image, width: 84, height: 116, radius: 12),
+                      poster.wrap(
+                        Art(
+                          d.image,
+                          width: 84,
+                          height: 116,
+                          radius: 12,
+                          previewFromCache: true,
+                        ),
+                      ),
                       const SizedBox(width: 15),
                       Expanded(
                         child: Column(
@@ -1145,12 +1262,13 @@ class _LiveDetailState extends State<LiveDetail> with WidgetsBindingObserver {
     }
   }
 
-  void _openRecommendation(DramaInfo drama) {
+  void _openRecommendation(DramaInfo drama, [Object? tag]) {
     if (ModalRoute.of(context)?.isCurrent != true) return;
     _discard();
     Navigator.of(context).push(
       reelRoute(
-        LiveDetail(drama: drama),
+        LiveDetail(drama: drama, posterTag: tag),
+        sharedPoster: tag != null,
         detail: true,
         reduced: MediaQuery.disableAnimationsOf(context),
       ),
@@ -1312,6 +1430,7 @@ class _LiveDetailState extends State<LiveDetail> with WidgetsBindingObserver {
       cast: cast,
       recommendations: _recommendations,
       onRecommendation: _openRecommendation,
+      onRecommendationPoster: _openRecommendation,
       initialLiked: integer(data['isLiked']) == 1,
       likeCount: integer(data['likeCount'] ?? data['likeTimes']),
       score: string(data['score']).isEmpty ? null : string(data['score']),

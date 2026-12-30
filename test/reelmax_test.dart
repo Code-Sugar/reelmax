@@ -15,7 +15,7 @@ import 'package:reelmax/src/data.dart';
 import 'package:reelmax/src/media.dart';
 import 'package:reelmax/src/player_panels.dart';
 import 'package:reelmax/src/account_state.dart';
-import 'package:reelmax/src/account_ui.dart' show AccountRow;
+import 'package:reelmax/src/account_ui.dart' show AccountFrame, AccountRow;
 import 'package:reelmax/src/api.dart';
 import 'package:reelmax/src/live_account.dart';
 import 'package:reelmax/src/live_store.dart';
@@ -261,9 +261,12 @@ void main() {
       Finder tab(int i) => find.byKey(ValueKey('tab-$i'));
       Rect capsule() =>
           tester.getRect(find.byKey(const ValueKey('tab-selection')));
+      Rect icon(int i) => tester.getRect(
+        find.descendant(of: tab(i), matching: find.byType(Glyph)),
+      );
       bool frozen() => tester
-          .widget<TransitionSnapshot>(find.byType(TransitionSnapshot))
-          .active;
+          .widgetList<TransitionSnapshot>(find.byType(TransitionSnapshot))
+          .any((snapshot) => snapshot.active);
       expect(frozen(), isFalse);
       final initial = capsule();
       await tester.tap(tab(3));
@@ -274,8 +277,11 @@ void main() {
         findsNothing,
       );
       await tester.pump(const Duration(milliseconds: 95));
-      expect(frozen(), isTrue);
+      // Keep the first visit live so the profile sections can enter separately.
+      expect(frozen(), isFalse);
       final moving = capsule();
+      final lifting = icon(3);
+      expect(lifting.center.dy, lessThan(tester.getCenter(tab(3)).dy));
       expect(
         moving.width,
         inInclusiveRange(initial.width * 1.1, initial.width * 1.121),
@@ -288,6 +294,7 @@ void main() {
       await tester.tap(tab(0));
       await tester.pump();
       expect(capsule(), moving);
+      expect(icon(3), lifting);
       expect(frozen(), isFalse);
       await tester.pump(pageEnterMotion);
       expect(capsule(), initial);
@@ -295,6 +302,50 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 90));
       expect(capsule(), initial);
+      await tester.tap(tab(3));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 95));
+      expect(frozen(), isTrue);
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    'tab drag previews locally, cancels and commits only on release',
+    (tester) async {
+      await mount(tester, size: const Size(360, 640));
+      Finder tab(int i) => find.byKey(ValueKey('tab-$i'));
+      final lens = find.byKey(const ValueKey('tab-selection'));
+      final home = tester.getCenter(tab(0));
+      final profile = tester.getCenter(tab(3));
+      final between = Offset.lerp(home, profile, .55)!;
+      final drag = await tester.startGesture(home);
+      await drag.moveTo(between);
+      await tester.pump();
+      expect(tester.getCenter(lens).dx, closeTo(between.dx, 1));
+      expect(tester.widget<Pressable>(tab(0)).selected, isTrue);
+      await drag.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(lens), home);
+      expect(find.byType(ProfilePage, skipOffstage: false), findsNothing);
+
+      final swipe = await tester.startGesture(home);
+      await swipe.moveTo(tester.getCenter(tab(1)));
+      await tester.pump();
+      await swipe.moveTo(profile - const Offset(12, 0));
+      await tester.pump();
+      final beforeRelease = tester.getRect(lens);
+      expect(find.byType(ProfilePage, skipOffstage: false), findsNothing);
+      await swipe.up();
+      await tester.pump();
+      expect(tester.widget<Pressable>(tab(3)).selected, isTrue);
+      expect(tester.getRect(lens), beforeRelease);
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(lens), profile);
+      expect(
+        find.byKey(const ValueKey('category-scroll'), skipOffstage: false),
+        findsNothing,
+      );
       await finish(tester);
     },
   );
@@ -331,6 +382,269 @@ void main() {
     },
   );
 
+  testWidgets('poster expands to detail and returns to the tapped card', (
+    tester,
+  ) async {
+    await mount(tester);
+    await tap(tester, find.byKey(const ValueKey('tab-1')));
+    final source = label('Love Scout');
+    final bar = find.byKey(const ValueKey('tab-1'));
+    final barY = tester.getCenter(bar).dy;
+    await Scrollable.ensureVisible(tester.element(source), alignment: .3);
+    await tester.pumpAndSettle();
+    final card = tester.getRect(source);
+    final flight = find.byKey(const ValueKey('poster-flight'));
+    await tester.tap(source);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 72));
+    expect(tester.widget<Art>(flight).name, 'poster-love-scout.png');
+    final early = tester.getSize(flight);
+    expect(early.width, greaterThan(card.width));
+    expect(tester.getCenter(bar).dy, greaterThan(barY));
+    final title = find.byKey(const ValueKey('detail-title'));
+    final titleY = tester.getTopLeft(title).dy;
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getSize(flight).width, greaterThan(early.width));
+    expect(tester.getTopLeft(title).dy, lessThan(titleY));
+    await tester.pumpAndSettle();
+    expect(flight, findsNothing);
+    final large = tester.getSize(find.byKey(const ValueKey('detail-poster')));
+    await tester.tap(label('Back to previous page'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 108));
+    expect(
+      tester.getSize(flight).width,
+      inExclusiveRange(card.width, large.width),
+    );
+    await tester.pump(const Duration(milliseconds: 140));
+    await tester.pump();
+    expect(flight, findsNothing);
+    // On landing the source must be visible without a second image fade.
+    expect(
+      find.descendant(of: source, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: source, matching: find.byType(FadeTransition)),
+      findsNothing,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getRect(source), card);
+    expect(tester.getCenter(bar).dy, barY);
+    await finish(tester);
+  });
+
+  testWidgets(
+    'dialogs and sheets animate in and reverse without losing results',
+    (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      final panel = find.byKey(const ValueKey('panel'));
+      Widget content(BuildContext context) => SizedBox(
+        key: const ValueKey('panel'),
+        width: 240,
+        height: 160,
+        child: TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Done'),
+        ),
+      );
+      for (final sheet in [false, true]) {
+        final result = sheet
+            ? showReelSheet<bool>(context, content)
+            : showReelDialog<bool>(
+                context: context,
+                builder: (context) => Dialog(child: content(context)),
+              );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 48));
+        final entering = tester.getRect(panel);
+        await tester.pumpAndSettle();
+        final settled = tester.getRect(panel);
+        expect(entering.width, lessThan(settled.width));
+        expect(entering.center.dy, greaterThan(settled.center.dy));
+        await tester.tap(find.text('Done'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 130));
+        expect(tester.getRect(panel).width, lessThan(settled.width));
+        await tester.pumpAndSettle();
+        expect(await result, isTrue);
+        expect(panel, findsNothing);
+      }
+      await finish(tester);
+    },
+  );
+
+  testWidgets(
+    'library changes panes in both directions below the pinned tabs',
+    (tester) async {
+      await mount(tester);
+      await tap(tester, find.byKey(const ValueKey('tab-2')));
+      final history = find.text('History');
+      final collect = find.text('Collect');
+      final first = find.text('78% · Episode 1').first;
+      final saved = find.text('18.6K');
+      final header = tester.getCenter(history);
+      final x = tester.getTopLeft(first).dx;
+      await tester.tap(collect);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
+      expect(tester.getCenter(history), header);
+      expect(tester.getTopLeft(first).dx, lessThan(x));
+      final incomingX = tester.getTopLeft(saved).dx;
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(saved).dx, lessThan(incomingX));
+      expect(find.text('78% · Episode 1'), findsNothing);
+      await tester.tap(history);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
+      expect(tester.getTopLeft(first).dx, lessThan(x));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(first).dx, x);
+      expect(saved, findsNothing);
+      await finish(tester);
+    },
+  );
+
+  testWidgets('profile sections arrive in order only on the first visit', (
+    tester,
+  ) async {
+    await mount(tester);
+    final profile = find.byKey(const ValueKey('tab-3'));
+    double y(String key) => tester.getCenter(find.byKey(ValueKey(key))).dy;
+    await tester.tap(profile);
+    await tester.pump();
+    final name = y('profile-name');
+    final coins = y('profile-top-up');
+    await tester.pump(const Duration(milliseconds: 78));
+    expect(y('profile-name'), lessThan(name));
+    expect(y('profile-top-up'), closeTo(coins, .01));
+    await tester.pumpAndSettle();
+    final settled = y('profile-top-up');
+    expect(settled, lessThan(coins));
+    await tap(tester, find.byKey(const ValueKey('tab-0')));
+    await tester.tap(profile);
+    await tester.pump();
+    expect(y('profile-top-up'), closeTo(settled, .01));
+    await finish(tester);
+  });
+
+  testWidgets('both tabs move, reversing keeps their edges together', (
+    tester,
+  ) async {
+    await mount(tester);
+    Finder tab(int i) => find.byKey(ValueKey('tab-$i'));
+    Rect page(int i) => tester.getRect(
+      find.descendant(
+        of: find.byKey(ValueKey(('tab-page', i))),
+        matching: find.byWidgetPredicate(
+          (w) => w is TransitionSnapshot && w.page == i,
+        ),
+      ),
+    );
+    final width = page(0).width;
+    await tester.tap(tab(2));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 112));
+    final split = page(0).right;
+    expect(split, inExclusiveRange(0, width));
+    expect(page(2).left, closeTo(split, .01));
+    await tester.tap(tab(0));
+    await tester.pump();
+    expect(page(0).right, closeTo(split, .01));
+    expect(page(2).left, closeTo(split, .01));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(page(0).right, greaterThan(split));
+    await tester.pumpAndSettle();
+    expect(page(0).left, 0);
+    expect(find.byKey(const ValueKey('list-edit')), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('page entrance preserves input and reverses safely mid-flight', (
+    tester,
+  ) async {
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+    );
+    void open() => navigator.currentState!.push(
+      reelRoute(
+        const AccountFrame(
+          title: 'Search',
+          footer: Text('Continue'),
+          children: [TextField(), Text('Results')],
+        ),
+      ),
+    );
+    open();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    final start = tester.getCenter(find.text('Continue'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.getCenter(find.text('Continue')).dx, lessThan(start.dx));
+    await tester.enterText(find.byType(TextField), 'Drama');
+    await tester.pumpAndSettle();
+    expect(find.text('Drama'), findsOneWidget);
+    expect(tester.getCenter(find.text('Continue')).dy, lessThan(start.dy));
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    open();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(AccountFrame), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('late results arrive once and still move out on back', (
+    tester,
+  ) async {
+    final navigator = GlobalKey<NavigatorState>();
+    final loaded = ValueNotifier(false);
+    addTearDown(loaded.dispose);
+    await tester.pumpWidget(
+      MaterialApp(navigatorKey: navigator, home: const SizedBox()),
+    );
+    navigator.currentState!.push(
+      reelRoute(
+        ValueListenableBuilder<bool>(
+          valueListenable: loaded,
+          builder: (_, ready, _) => AccountFrame(
+            title: 'Search',
+            children: [
+              const TextField(),
+              if (ready)
+                const Text('Story')
+              else
+                const SizedBox(height: 80, child: Text('Loading')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    loaded.value = true;
+    await tester.pump();
+    double y() => tester.getCenter(find.text('Story')).dy;
+    final start = y();
+    await tester.pump(const Duration(milliseconds: 145));
+    final middle = y();
+    await tester.pumpAndSettle();
+    final settled = y();
+    expect(middle, inExclusiveRange(settled, start));
+    await tester.enterText(find.byType(TextField), 'new query');
+    await tester.pump();
+    expect(y(), settled);
+    navigator.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 165));
+    expect(y(), greaterThan(settled));
+    await tester.pumpAndSettle();
+    expect(find.text('Story'), findsNothing);
+  });
+
   testWidgets('reduced motion switches tab and page immediately', (
     tester,
   ) async {
@@ -348,6 +662,21 @@ void main() {
       tester.getCenter(profile),
     );
     expect(tester.getTopLeft(find.byType(ProfilePage)).dx, 0);
+    final coins = find.byKey(const ValueKey('profile-top-up'));
+    final position = tester.getCenter(coins);
+    await tester.pump(pageEnterMotion);
+    expect(tester.getCenter(coins), position);
+    final home = find.byKey(const ValueKey('tab-0'));
+    final swipe = await tester.startGesture(tester.getCenter(profile));
+    await swipe.moveTo(tester.getCenter(home) + const Offset(15, 0));
+    await tester.pump();
+    expect(
+      tester.getCenter(find.byKey(const ValueKey('tab-selection'))),
+      tester.getCenter(home),
+    );
+    await swipe.up();
+    await tester.pump();
+    expect(tester.widget<Pressable>(home).selected, isTrue);
     await finish(tester);
   });
 

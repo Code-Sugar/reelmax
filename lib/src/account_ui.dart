@@ -102,6 +102,7 @@ class AccountFrame extends StatelessWidget {
     this.trailing,
     this.footer,
     this.tabPage = false,
+    this.entrance,
     this.scrollKey,
     this.scrollController,
     this.body,
@@ -110,11 +111,47 @@ class AccountFrame extends StatelessWidget {
   final String title;
   final List<Widget> children;
   final bool back, tabPage;
+  final Animation<double>? entrance;
   final Widget? trailing, footer;
   final Key? scrollKey;
   final ScrollController? scrollController;
   final Widget? body;
   final EdgeInsets? bodyPadding;
+
+  // Keep long histories on a bounded number of animated layers.
+  List<Widget> _sections() {
+    final sections = <Widget>[];
+    var step = 1;
+    for (var i = 0; i < children.length; i++) {
+      final child = children[i];
+      if (child is SizedBox && child.child == null) {
+        sections.add(child);
+      } else if (step < 3) {
+        sections.add(
+          Entrance(
+            key: ValueKey((step, child.runtimeType)),
+            step: step++,
+            progress: entrance,
+            child: child,
+          ),
+        );
+      } else {
+        sections.add(
+          Entrance(
+            key: ValueKey((step, child.runtimeType)),
+            step: step,
+            progress: entrance,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: children.sublist(i),
+            ),
+          ),
+        );
+        break;
+      }
+    }
+    return sections;
+  }
 
   @override
   Widget build(BuildContext context) => Material(
@@ -148,24 +185,28 @@ class AccountFrame extends StatelessWidget {
                   children: [
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 44),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: MediaQuery.sizeOf(context).width,
-                          ),
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: title == 'Reel Max'
-                                ? type(
-                                    24,
-                                    weight: 800,
-                                    slant: -8,
-                                    spacing: -1.08,
-                                  )
-                                : type(18, weight: 600, spacing: -.4),
+                      child: Entrance(
+                        step: 0,
+                        progress: entrance,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: MediaQuery.sizeOf(context).width,
+                            ),
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: title == 'Reel Max'
+                                  ? type(
+                                      24,
+                                      weight: 800,
+                                      slant: -8,
+                                      spacing: -1.08,
+                                    )
+                                  : type(18, weight: 600, spacing: -.4),
+                            ),
                           ),
                         ),
                       ),
@@ -199,7 +240,11 @@ class AccountFrame extends StatelessWidget {
                                 ? 112
                                 : 28 + MediaQuery.paddingOf(context).bottom,
                           ),
-                      child: body,
+                      child: Entrance(
+                        step: 1,
+                        progress: entrance,
+                        child: body!,
+                      ),
                     )
                   : SingleChildScrollView(
                       key: scrollKey,
@@ -216,7 +261,7 @@ class AccountFrame extends StatelessWidget {
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        children: children,
+                        children: _sections(),
                       ),
                     ),
             ),
@@ -232,7 +277,7 @@ class AccountFrame extends StatelessWidget {
                   24,
                   18 + MediaQuery.paddingOf(context).bottom,
                 ),
-                child: footer,
+                child: Entrance(step: 4, progress: entrance, child: footer!),
               ),
           ],
         ),
@@ -494,7 +539,7 @@ Future<bool?> showAccountConfirmation(
   required String message,
   required String cancelText,
   required String confirmText,
-}) => showDialog<bool>(
+}) => showReelDialog<bool>(
   context: context,
   builder: (context) => AlertDialog(
     backgroundColor: const Color(0xff191f1c),

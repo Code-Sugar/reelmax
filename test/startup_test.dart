@@ -526,7 +526,37 @@ void main() {
     },
   );
 
-  testWidgets('ready home fades in during the end of the logo motion', (
+  testWidgets('prewarming the shell keeps it inert until the wipe finishes', (
+    tester,
+  ) async {
+    final ready = Completer<void>();
+    final home = GlobalKey<_HomeProbeState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupGate(
+          preloadChild: true,
+          prepare: (_) => ready.future,
+          child: _HomeProbe(key: home),
+        ),
+      ),
+    );
+    final state = home.currentState!;
+    var revealed = false;
+    StartupGate.revealed(state.context).then((_) => revealed = true);
+    await tester.tap(find.text('Open home'), warnIfMissed: false);
+    expect(state.taps, 0);
+    ready.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(revealed, isFalse);
+    await tester.pumpAndSettle();
+    expect(revealed, isTrue);
+    expect(home.currentState, same(state));
+    await tester.tap(find.text('Open home'));
+    expect(state.taps, 1);
+  });
+
+  testWidgets('ready home opens during the end of the logo motion', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -542,6 +572,50 @@ void main() {
     expect(find.byType(StartupArtwork), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 30));
     await tester.pump(const Duration(milliseconds: 380));
+    expect(find.byType(StartupArtwork), findsNothing);
+    expect(find.text('Home ready'), findsOneWidget);
+  });
+
+  testWidgets('tapping the mark shortens the intro without tapping home', (
+    tester,
+  ) async {
+    final home = GlobalKey<_HomeProbeState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupGate(
+          prepare: (_) async {},
+          child: _HomeProbe(key: home),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byType(ReelLaunchMark));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 210));
+    await tester.pump(const Duration(milliseconds: 370));
+    expect(find.byType(StartupArtwork), findsNothing);
+    expect(home.currentState!.taps, 0);
+  });
+
+  testWidgets('skipping does not bypass pending home preparation', (
+    tester,
+  ) async {
+    final prepared = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupGate(
+          prepare: (_) => prepared.future,
+          child: const Text('Home ready'),
+        ),
+      ),
+    );
+    await tester.tap(find.byType(ReelLaunchMark));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Home ready'), findsNothing);
+    expect(find.byType(StartupArtwork), findsOneWidget);
+    prepared.complete();
+    await tester.pumpAndSettle();
     expect(find.byType(StartupArtwork), findsNothing);
     expect(find.text('Home ready'), findsOneWidget);
   });

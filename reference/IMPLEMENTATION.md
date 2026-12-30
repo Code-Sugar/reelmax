@@ -23,12 +23,15 @@ Flutter 直接渲染组件；运行时不加载原型 HTML 或 JavaScript。
 | 订单与金币记录 | `lib/src/account_records.dart` | 订单筛选、详情收据、金币收入／支出筛选和变动后余额 |
 | 账号状态与共享样式 | `lib/src/account_state.dart`、`lib/src/account_ui.dart` | 内存账号隔离、购买记账、会员权限，影视横幅、炭黑／灰绿背景与原版玻璃控件 |
 | 玻璃控件及按压动画 | `lib/src/glass.dart`、`lib/src/design.dart` | 独立玻璃材质、多层反光、内外阴影、按压缩放、点赞粒子、进入转场 |
-| 启动页与启动衔接 | `lib/src/startup.dart`、Android `res/` | 原生深色底及播放标识、灰绿光晕、字标入场、首张封面预加载、360ms 淡入首页 |
+| 启动页与启动衔接 | `lib/src/startup.dart`、Android `res/` | 原生深色底及播放标识、玻璃画幅展开、斜体字标入场、预加载首页、360ms 开窗转场 |
 
 ## 品牌启动页
 
-- 复用现有灰绿／炭黑色系和 Commissioner 斜体字标，以 80px 播放标识和留白作为视觉中心；原生首帧与 Flutter 首帧的标识位置、尺寸及底色一致，随后标识上移、字标和副标题依次显现。
-- 入场 1100ms，离场 360ms；同时预加载首页封面，首页视频在遮罩后自行初始化。入口不依赖网络或视频准备，预加载失败继续，超过 2 秒仍未完成则放行。没有虚构进度或广告倒计时。
+- Android 原生播放标识衔接 Flutter 里的灰绿色玻璃画幅。两侧画幅展开，Commissioner 斜体字标升起，中央画幅扩大至全屏，露出下方的首页。
+- 入场与预加载并行。首页数据就绪时，入场到 825ms 即开始 360ms 的开窗转场。轻点播放标识可以加速入场，仍会等待预加载结束或超时。预加载失败或超过 2 秒时，由首页接管后续加载。转场无需视频首帧或首页截图。
+- 入口先发起公开首页请求和会话恢复。首页在遮罩下提前构建，Android 在开窗前准备玻璃控件，推荐页快照放在开窗结束后生成。
+- `assets/icons/` 中的 SVG 在构建时编译，`Glyph` 直接读取矢量数据。保留原 SVG 的蒙版、裁剪和绘制顺序。
+- 首条公开预览成功获取授权后，可在 30 分钟内用剧集 ID 和无查询参数的封面地址提前准备下一次启动。每次重新请求播放授权。只有本次首页返回的首集、权限和会话匹配时才接管播放器，不在本地保存播放地址。
 - 启动期间屏蔽首页点击、焦点和无障碍内容；完成后移除遮罩但保留原首页实例。回到前台和切换主标签不重播，系统减少动画设置会跳过品牌动画。
 - Android 配置按 [Flutter 启动页文档](https://docs.flutter.dev/platform-integration/android/splash-screen) 与 [Android SplashScreen 文档](https://developer.android.com/develop/ui/views/launch/splash-screen) 实现；覆盖亮／暗系统主题及 Android 12+ 图标配置，普通窗口背景也设为同色。
 - iOS LaunchScreen 同步改为深色原生底，移除模板启动图；此处在 Windows 仅检查 XML，仍需 macOS / Xcode 验证。Web 已有同色 HTML 背景，共用 Flutter 启动页。

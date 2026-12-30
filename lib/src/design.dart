@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:vector_graphics/vector_graphics.dart' show AssetBytesLoader;
 import 'package:visibility_detector/visibility_detector.dart';
 import 'glass.dart';
 
@@ -78,6 +79,48 @@ class _TransitionSnapshotState extends State<TransitionSnapshot> {
   }
 }
 
+// Keep the native routes in charge of focus, dismissal and interactive drags.
+Future<T?> showReelDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool useRootNavigator = true,
+}) => showDialog<T>(
+  context: context,
+  useRootNavigator: useRootNavigator,
+  animationStyle: MediaQuery.disableAnimationsOf(context)
+      ? AnimationStyle.noAnimation
+      : const AnimationStyle(
+          duration: Duration(milliseconds: 260),
+          reverseDuration: Duration(milliseconds: 200),
+        ),
+  builder: (context) => _overlayMotion(context, builder(context), sheet: false),
+);
+
+Widget _overlayMotion(
+  BuildContext context,
+  Widget child, {
+  required bool sheet,
+}) {
+  final animation = MediaQuery.disableAnimationsOf(context)
+      ? kAlwaysCompleteAnimation
+      : ModalRoute.of(context)!.animation!;
+  return AnimatedBuilder(
+    animation: animation,
+    child: child,
+    builder: (_, child) {
+      final remaining = 1 - Curves.easeOut.transform(animation.value);
+      return Transform.translate(
+        offset: Offset(0, sheet ? 0 : 24 * remaining),
+        child: Transform.scale(
+          scale: 1 - (sheet ? .06 : .12) * remaining,
+          alignment: sheet ? Alignment.bottomCenter : Alignment.center,
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
 Future<T?> showReelSheet<T>(BuildContext context, WidgetBuilder builder) =>
     showModalBottomSheet<T>(
       context: context,
@@ -91,8 +134,34 @@ Future<T?> showReelSheet<T>(BuildContext context, WidgetBuilder builder) =>
               duration: motion,
               reverseDuration: Duration(milliseconds: 200),
             ),
-      builder: builder,
+      builder: (context) =>
+          _overlayMotion(context, builder(context), sheet: true),
     );
+
+/// A covered page recedes with the next route and returns along the same path.
+class PageDepth extends StatelessWidget {
+  const PageDepth({super.key, required this.secondary, required this.child});
+  final Animation<double> secondary;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final clock = MediaQuery.disableAnimationsOf(context)
+        ? kAlwaysDismissedAnimation
+        : secondary;
+    return AnimatedBuilder(
+      animation: clock,
+      child: child,
+      builder: (_, child) {
+        final depth = Curves.easeOutCubic.transform(clock.value);
+        return Transform.translate(
+          offset: Offset(0, depth * 8),
+          child: Transform.scale(scale: 1 - depth * .028, child: child),
+        );
+      },
+    );
+  }
+}
 
 /// Keep each header close to the status bar without entering its safe area.
 double pageTop(BuildContext context) => MediaQuery.paddingOf(context).top + 12;
@@ -164,6 +233,13 @@ class AppScrollBehavior extends MaterialScrollBehavior {
 
 class Art extends StatefulWidget {
   static bool hasPreview(String url) {
+    // A returning Hero remounts its source. Reuse bundled posters immediately
+    // as well as network covers, without starting offscreen image loads.
+    if (!url.startsWith('http')) {
+      return PaintingBinding.instance.imageCache.containsKey(
+        AssetBundleImageKey(bundle: rootBundle, name: 'assets/$url', scale: 1),
+      );
+    }
     final provider = _ArtState.readyNetworkArt[url];
     return provider != null &&
         PaintingBinding.instance.imageCache.containsKey(provider);
@@ -522,8 +598,8 @@ class Glyph extends StatelessWidget {
   final double size;
   final Color? color;
   @override
-  Widget build(BuildContext context) => SvgPicture.asset(
-    'assets/icons/$name.svg',
+  Widget build(BuildContext context) => SvgPicture(
+    AssetBytesLoader('assets/icons/$name.svg'),
     width: size,
     height: size,
     excludeFromSemantics: true,
@@ -695,23 +771,132 @@ class StickyHeader extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(covariant StickyHeader oldDelegate) => true;
 }
 
-class Entrance extends StatelessWidget {
-  const Entrance({super.key, required this.child});
+/// Newly mounted results get their own entrance if the route is already open.
+/// The route still drives the exit, including a back press during loading.
+class Entrance extends StatefulWidget {
+  const Entrance({
+    super.key,
+    required this.step,
+    this.progress,
+    required this.child,
+  });
+  final int step;
+  final Animation<double>? progress;
   final Widget child;
+
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: 1),
-    duration: motion,
-    curve: arrive,
-    builder: (_, value, child) => Opacity(
-      opacity: value.clamp(0, 1),
-      child: Transform.translate(
-        offset: Offset(0, 13 * (1 - value)),
-        child: Transform.scale(scale: .986 + .014 * value, child: child),
+  State<Entrance> createState() => _EntranceState();
+}
+
+class _EntranceState extends State<Entrance> {
+  bool? _late;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = widget.progress == null ? ModalRoute.of(context) : null;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final clock = reduced
+        ? kAlwaysCompleteAnimation
+        : widget.progress ??
+              (route is PageRoute ? route.animation : null) ??
+              kAlwaysCompleteAnimation;
+    _late ??=
+        !reduced &&
+        widget.step <= 4 &&
+        route is PageRoute &&
+        clock.value > .45 &&
+        TickerMode.of(context);
+    final step = widget.step.clamp(0, 4);
+    final start = (widget.progress != null ? 0.0 : .10) + step * .09;
+    final curve = Interval(start, start + .54, curve: Curves.easeOutCubic);
+    final offset = step == 0 ? -14.0 : 20.0 + 4 * step;
+    Widget transition(double arrival, Widget? content) => AnimatedBuilder(
+      animation: clock,
+      child: content,
+      builder: (_, child) {
+        final t = curve.transform(math.min(clock.value, arrival));
+        return Transform.translate(
+          offset: Offset(0, offset * (1 - t)),
+          child: Opacity(opacity: .08 + .92 * t, child: child),
+        );
+      },
+    );
+    if (_late != true) return transition(1, widget.child);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: reduced ? Duration.zero : pageEnterMotion,
+      builder: (_, value, child) => transition(value, child),
+      child: widget.child,
+    );
+  }
+}
+
+/// Switch only the pane below a fixed tab strip. Keep at most one outgoing
+/// pane painted, with all input, focus and hero flights on the new pane.
+class TabContentSwitch extends StatefulWidget {
+  const TabContentSwitch({super.key, required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  @override
+  State<TabContentSwitch> createState() => _TabContentSwitchState();
+}
+
+class _TabContentSwitchState extends State<TabContentSwitch> {
+  double direction = 1;
+
+  @override
+  void didUpdateWidget(TabContentSwitch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      direction = widget.index > oldWidget.index ? 1 : -1;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final key = ValueKey(widget.index);
+    return ClipRect(
+      child: AnimatedSwitcher(
+        duration: reduced ? Duration.zero : motion,
+        switchInCurve: Curves.easeInOut,
+        switchOutCurve: Curves.easeInOut,
+        transitionBuilder: (child, animation) {
+          final entering = child.key == key;
+          return SlideTransition(
+            textDirection: Directionality.of(context),
+            position: Tween(
+              begin: Offset(entering ? direction : -direction, 0),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          );
+        },
+        layoutBuilder: (current, previous) => Stack(
+          fit: StackFit.passthrough,
+          children: [
+            for (final pane in [
+              if (!reduced && previous.isNotEmpty) previous.last,
+              ?current,
+            ])
+              IgnorePointer(
+                key: pane.key,
+                ignoring: pane != current,
+                child: ExcludeFocus(
+                  excluding: pane != current,
+                  child: ExcludeSemantics(
+                    excluding: pane != current,
+                    child: HeroMode(enabled: pane == current, child: pane),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        child: KeyedSubtree(key: key, child: widget.child),
       ),
-    ),
-    child: child,
-  );
+    );
+  }
 }
 
 class LikeFeedback extends StatelessWidget {

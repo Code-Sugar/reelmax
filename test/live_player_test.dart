@@ -647,10 +647,18 @@ void main() {
             .first,
       );
       expect(chromeState().opacity, 0);
+      final hiddenX = tester.getCenter(control('List')).dx;
       // The first tap reveals controls without interrupting playback.
       await tester.tapAt(center);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 85));
+      final enteringX = tester.getCenter(control('List')).dx;
       await tester.pumpAndSettle();
       expect(chromeState().opacity, 1);
+      expect(
+        enteringX,
+        inExclusiveRange(tester.getCenter(control('List')).dx, hiddenX),
+      );
       expect(platform.playing.values.where((v) => v), hasLength(1));
       // With controls visible, a second tap pauses.
       await tester.tapAt(center);

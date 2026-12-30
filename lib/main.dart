@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'src/api.dart';
+import 'src/account_state.dart';
 import 'src/app.dart';
 
 void main() {
@@ -13,5 +15,10 @@ void main() {
     ),
   );
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  runApp(const ReelMaxApp());
+  // Start the public request before the first frame builds MaterialApp.
+  final api = SkitApi(debugAssets: rootBundle);
+  api.cachedGet('skit/show').ignore();
+  api.startupPreview.ignore();
+  final account = AccountStore(api: api)..initialize();
+  runApp(ReelMaxApp(account: account));
 }

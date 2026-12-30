@@ -10,22 +10,20 @@ import 'live_account.dart' show LiveFeedback;
 import 'live_catalog.dart';
 import 'localization.dart';
 
-Future<void> showStoreDrawer(BuildContext context) =>
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: const Color(0xff151b17),
-      barrierColor: Colors.black.withValues(alpha: .6),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      builder: (_) => FractionallySizedBox(
-        heightFactor: .88,
-        child: const LiveStorePage(drawer: true),
-      ),
-    );
+Future<void> showStoreDrawer(BuildContext context) => showReelSheet<void>(
+  context,
+  (_) => Material(
+    color: const Color(0xff151b17),
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+    ),
+    clipBehavior: Clip.antiAlias,
+    child: const FractionallySizedBox(
+      heightFactor: .88,
+      child: LiveStorePage(drawer: true),
+    ),
+  ),
+);
 
 class LiveStorePage extends StatefulWidget {
   const LiveStorePage({super.key, this.coins = false, this.drawer = false});
@@ -245,57 +243,15 @@ class _LiveStorePageState extends State<LiveStorePage> {
                       onChanged: _switchTab,
                     ),
                   ),
-                  Expanded(child: _switchContent(context, content)),
+                  Expanded(
+                    child: TabContentSwitch(index: tab, child: content),
+                  ),
                 ],
               ),
         children: const [],
       );
     },
   );
-
-  Widget _switchContent(BuildContext context, Widget content) {
-    if (MediaQuery.disableAnimationsOf(context)) return content;
-    return ClipRect(
-      child: AnimatedSwitcher(
-        duration: motion,
-        reverseDuration: const Duration(milliseconds: 170),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, animation) => FadeTransition(
-          opacity: animation,
-          child: SlideTransition(
-            position: Tween(
-              begin: Offset(
-                child.key == const ValueKey('store-scroll-0') ? -.12 : .12,
-                0,
-              ),
-              end: Offset.zero,
-            ).animate(animation),
-            child: child,
-          ),
-        ),
-        layoutBuilder: (current, previous) => Stack(
-          fit: StackFit.expand,
-          children: [
-            // Preserve the departing scroll position as the pane becomes inactive.
-            for (final pane in [
-              if (previous.isNotEmpty) previous.last,
-              ?current,
-            ])
-              IgnorePointer(
-                key: pane.key,
-                ignoring: pane != current,
-                child: ExcludeSemantics(
-                  excluding: pane != current,
-                  child: pane,
-                ),
-              ),
-          ],
-        ),
-        child: content,
-      ),
-    );
-  }
 }
 
 class _OfferSkeleton extends StatelessWidget {
