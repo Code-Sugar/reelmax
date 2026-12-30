@@ -29,13 +29,23 @@ flutter run -d <设备ID> --dart-define=API_BASE_URL=http://127.0.0.1:8080/skit-
 
 环境：Flutter 3.35.7 / Dart 3.9.2 或兼容版本。
 
-访问返回加密响应的服务时，在项目根目录创建已被 Git 忽略的 `.env.reelmax.json`，填入服务提供的 `API_RESPONSE_KEY` 和 `API_RESPONSE_IV` 两个字符串字段，按 UTF-8 编码后各为 16 字节。运行和构建时都要传入 `--dart-define-from-file=.env.reelmax.json`。明文 JSON 接口无需这两个参数。构建参数会编入客户端，请勿公开配置文件。
+访问返回加密响应的服务时，在项目根目录创建已被 Git 忽略的 `.env.reelmax.json`，填入服务提供的 `API_RESPONSE_KEY` 和 `API_RESPONSE_IV` 两个字符串字段，按 UTF-8 编码后各为 16 字节。明文 JSON 接口无需这两个参数。
+
+- Android Debug 直接使用 `flutter run`。修改配置后请重新运行命令，热重启会沿用已安装包的配置。
+- Android 和 iOS 的 Profile / Release 构建自动读取上述两个字段。默认服务缺少配置、字段不全或长度不正确时，构建会失败。CI 可以提供同名文件，或显式传入一对响应参数覆盖本地配置。
+- 单独指定 `API_BASE_URL` 会跳过本地配置，适用于明文接口。自定义加密服务还需显式传入两个响应参数。Web 和 iOS Debug 仍使用 `--dart-define-from-file=.env.reelmax.json`。
+
+正式包不会附带本地 JSON 文件，但编入客户端的值可以被提取。请勿公开配置文件或把服务端私钥放入客户端。
 
 ```sh
 flutter pub get
 flutter run -d chrome --dart-define-from-file=.env.reelmax.json
 # Android：先连接设备，flutter devices 查看设备 ID
-flutter run -d emulator-5554 --dart-define-from-file=.env.reelmax.json
+flutter run -d emulator-5554
+flutter build apk --release
+flutter build appbundle --release
+# macOS
+flutter build ipa --release
 ```
 
 ## 已实现

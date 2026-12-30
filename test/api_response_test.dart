@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,6 +14,7 @@ const encryptedHome =
 const unauthorizedFixture = 'EddFMqjU1hmXrxgE+IxEz0h6JwA760mnB5MoXrvalsE=';
 
 SkitApi fixtureApi(http.Client client) => SkitApi(
+  debugAssets: rootBundle,
   storage: MemorySessionStorage(),
   client: client,
   responseKey: 'example-key-1234',
@@ -20,6 +22,50 @@ SkitApi fixtureApi(http.Client client) => SkitApi(
 );
 
 void main() {
+  testWidgets(
+    'Android debug loads the local response settings once',
+    (tester) async {
+      var reads = 0;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMessageHandler('flutter/assets', (message) async {
+        expect(
+          utf8.decode(message!.buffer.asUint8List()),
+          'reelmax-debug.json',
+        );
+        reads++;
+        return ByteData.sublistView(
+          utf8.encode(
+            jsonEncode({
+              'API_RESPONSE_KEY': 'example-key-1234',
+              'API_RESPONSE_IV': 'example-iv-12345',
+            }),
+          ),
+        );
+      });
+      addTearDown(
+        () => messenger.setMockMessageHandler('flutter/assets', null),
+      );
+      final api = SkitApi(
+        debugAssets: rootBundle,
+        storage: MemorySessionStorage(),
+        client: MockClient((_) async => http.Response(encryptedHome, 200)),
+      );
+      addTearDown(api.dispose);
+      for (final path in ['skit/show', 'skit/init']) {
+        expect(await api.cachedGet(path), contains('tabs'));
+      }
+      expect(reads, 1);
+
+      final explicit = fixtureApi(
+        MockClient((_) async => http.Response(encryptedHome, 200)),
+      );
+      addTearDown(explicit.dispose);
+      expect(await explicit.get('skit/show'), contains('tabs'));
+      expect(reads, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
   for (final quoted in [false, true]) {
     test(
       'GET decodes ${quoted ? 'JSON-quoted' : 'raw'} Base64 AES-CTR responses before caching',
