@@ -1,5 +1,27 @@
 # Reel Max · Flutter
 
+## 连接独立 Java 后端
+
+当前入口默认使用 [SkitApi](lib/src/api.dart)，通过 HTTP 访问服务。下文关于本地账号、验证码和支付的说明适用于演示模式。前端工程不包含 Java 服务或数据库，未传 `API_BASE_URL` 时仍使用项目原有服务地址。
+
+先单独启动后端，再在本目录执行以下命令运行 Web 版。
+
+```powershell
+flutter pub get
+flutter run -d chrome --dart-define=API_BASE_URL=http://127.0.0.1:8080/skit-planet/
+```
+
+Android 调试版可通过 USB 或模拟器连接本机服务。调试配置允许访问回环地址，发布版网络策略保持不变。
+
+```powershell
+adb reverse tcp:8080 tcp:8080
+flutter run -d <设备ID> --dart-define=API_BASE_URL=http://127.0.0.1:8080/skit-planet/
+```
+
+后端启动后可执行 `flutter test tool/backend_smoke_test.dart` 验证真实接口。测试只连接本机，使用临时账号检查首页素材、解锁、余额、播放、分享并注销测试账号。其他端口可加 `--dart-define=BACKEND_PORT=端口号`。
+
+## 原型说明
+
 根据[原型网站](https://reel-max-mobile-prototype.ryan91james9008.chatgpt.site/)的公开 CSS、交互脚本和原始资源实现。
 全部页面为 Flutter 组件，支持 Android、iOS 和 Web。
 
@@ -7,11 +29,13 @@
 
 环境：Flutter 3.35.7 / Dart 3.9.2 或兼容版本。
 
+访问返回加密响应的服务时，在项目根目录创建已被 Git 忽略的 `.env.reelmax.json`，填入服务提供的 `API_RESPONSE_KEY` 和 `API_RESPONSE_IV` 两个字符串字段，按 UTF-8 编码后各为 16 字节。运行和构建时都要传入 `--dart-define-from-file=.env.reelmax.json`。明文 JSON 接口无需这两个参数。构建参数会编入客户端，请勿公开配置文件。
+
 ```sh
 flutter pub get
-flutter run -d chrome
+flutter run -d chrome --dart-define-from-file=.env.reelmax.json
 # Android：先连接设备，flutter devices 查看设备 ID
-flutter run -d emulator-5554
+flutter run -d emulator-5554 --dart-define-from-file=.env.reelmax.json
 ```
 
 ## 已实现
@@ -31,7 +55,9 @@ flutter run -d emulator-5554
 - 玻璃按控件单独调校：内高光、内阴影、背景色彩滤镜、底栏局部反射，外阴影不污染透明表面。
 - 各页顶部统一适配系统安全区，首行距状态栏下缘 12px；页面进入／返回为 320／240ms，标签切换为 280ms。
 
-日常操作通过画面、选中状态和列表变化反馈，不弹底部气泡；邮箱／密码校验和剧集未解锁等必要说明保留。分区“更多”、评分等未接入的演示入口不再弹占位提示；演示数据与状态不需要后端。
+日常操作通过画面、选中状态和列表变化反馈，不弹底部气泡。邮箱、密码校验和剧集未解锁等必要说明保留。演示数据与状态不需要后端。
+
+在线剧目评分需登录。选中 1–5 星并保存后，客户端向 `skit/v2/score` 提交作品 ID 和星级，成功后重新获取详情中的综合评分。个人星级不在本地缓存。
 剧目卡片已按后续需求改为进入详情，覆盖首页、分类、列表和搜索。
 详情暂用固定演示简介、演员和推荐海报填充下方内容；选集播放现有三段本地演示素材。
 播放器前 5 集免费可选，第 6–20 集默认锁定，演示订阅生效后全部可选；20 集复用三段演示视频。清晰度暂保存选择并更新按钮，不切换视频源，1080p 图标单行自适应缩放。面板关闭后保留进度与播放／暂停状态。

@@ -1,10 +1,13 @@
 import 'package:flutter/widgets.dart';
 import 'api.dart';
+import 'google_profile.dart';
 import 'watch_history.dart';
 
 enum OfferKind { subscription, coins }
 
 enum CoinKind { purchase, bonus, spent }
+
+enum EmailAccountStatus { unregistered, registered, needsPassword }
 
 class StoreOffer {
   const StoreOffer(
@@ -115,6 +118,16 @@ class DemoAccount {
   final String name, email, provider;
   int id = 0;
   Json data = {};
+  String get boundEmail => string(data['bindEmail']).trim();
+
+  String? get photoUrl {
+    final photo = string(data['profile']).trim();
+    final uri = Uri.tryParse(photo);
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
+        ? photo
+        : null;
+  }
+
   int balance = 0;
   StoreOffer? subscription;
   DateTime? expires;
@@ -140,45 +153,51 @@ class AccountStore extends ChangeNotifier {
   AccountStore({this.api}) {
     api?.onUnauthorized = () {
       user = null;
-      sessionError = '登录已过期，请重新登录。';
       notifyListeners();
     };
   }
   final SkitApi? api;
   late final WatchHistory watchHistory = WatchHistory(api!.storage);
   String? get historyScope => user != null && user!.id > 0
-      ? 'user-${user!.id}' : signedIn ? null : 'guest';
+      ? 'user-${user!.id}'
+      : signedIn
+      ? null
+      : 'guest';
   bool get live => api != null;
   bool restoring = false;
-  String? sessionError;
   Future<void>? _initializing;
+  Future<void>? _preparingSession;
+
+  /// Local credentials and display preferences are enough to load the catalog.
+  /// A slow profile refresh must not hold up unrelated catalog requests.
+  Future<void> prepareSession() => _preparingSession ??= _restoreSession();
+
+  Future<void> _restoreSession() async {
+    if (api == null) return;
+    await api!.restore();
+    chinese = false;
+    api!.language = 'en';
+    if (api!.token != null) {
+      final saved = await api!.readProfile();
+      if (saved != null && integer(saved['id']) > 0) user = _readUser(saved);
+    }
+    notifyListeners();
+  }
+
   Future<void> initialize() => _initializing ??= _restore();
   Future<void> _restore() async {
     if (api == null) return;
     restoring = true;
     try {
-      await api!.restore();
-      chinese = await api!.storage.read('reelmax-language') == 'zh';
-      api!.language = chinese ? 'zh' : 'en';
-      if (api!.token != null) {
-        final saved = await api!.readProfile();
-        if (saved != null && integer(saved['id']) > 0) user = _readUser(saved);
-        notifyListeners();
-        await refreshProfile();
-      }
-    } catch (e) {
-      sessionError = profileError(e);
+      await prepareSession();
+      await reloadProfile();
+    } on Exception {
+      // Local storage may be unavailable. Finish startup with the data we have.
     } finally {
       restoring = false;
       notifyListeners();
     }
   }
-
-  String profileError(Object error) => api?.token != null
-      ? chinese
-            ? '账号资料暂时加载失败，登录状态已保留，请稍后重试。'
-            : 'Account details could not be refreshed. You are still signed in.'
-      : '$error';
 
   DemoAccount _readUser(Json info) {
     final account = DemoAccount(
@@ -193,42 +212,76 @@ class AccountStore extends ChangeNotifier {
     return account;
   }
 
+  Future<bool> checkEmailExists(String email) async =>
+      await checkEmailStatus(email) != EmailAccountStatus.unregistered;
+
+  Future<EmailAccountStatus> checkEmailStatus(String email) async {
+    if (!live) {
+      return hasAccount(email)
+          ? EmailAccountStatus.registered
+          : EmailAccountStatus.unregistered;
+    }
+    final check = object(
+      await api!.get('user/checkEmailExists', {'email': email.trim()}),
+    );
+    final status = string(check['status']);
+    if (status == '0') return EmailAccountStatus.unregistered;
+    if (status != '1') {
+      throw const ApiException('Unable to check this email. Please try again.');
+    }
+    if (string(check['isThirdParty']) == '1' &&
+        string(check['isBindPassword']) == '0') {
+      return EmailAccountStatus.needsPassword;
+    }
+    return EmailAccountStatus.registered;
+  }
+
   Future<void> loginEmail(
     String email,
     String password, {
     String? nickname,
     String? code,
-  }) async {
-    final check = object(
-      await api!.get('user/checkEmailExists', {'email': email.trim()}),
-    );
-    final exists = integer(check['status']) == 1;
-    if (nickname == null && !exists) {
-      throw const ApiException('该邮箱尚未注册，请先创建账号。');
+  }) => _login({
+    'type': 'email',
+    'accountId': email.trim(),
+    'email': email.trim(),
+    'password': password,
+    if (nickname != null) 'nickname': nickname.trim(),
+    if (code != null && code.isNotEmpty) 'code': code.trim(),
+  });
+
+  Future<void> loginGoogle(Json profile) =>
+      _login({...profile, 'type': 'Google'});
+
+  bool _isGoogle(Object? type) => string(type).trim().toLowerCase() == 'google';
+
+  void _fillGoogleProfile(Json info, Json fallback) {
+    if (!_isGoogle(fallback['type'])) return;
+    for (final key in ['type', 'nickname', 'email', 'profile']) {
+      if (string(info[key]).trim().isEmpty) info[key] = fallback[key];
     }
-    if (nickname != null && exists) throw const ApiException('该邮箱已注册，请直接登录。');
+  }
+
+  Future<void> _login(Json fields) async {
     final result = object(
       await api!.post('user/register', {
-        'type': 'email',
-        'accountId': email.trim(),
-        'email': email.trim(),
-        'password': password,
-        if (nickname != null) 'nickname': nickname.trim(),
-        if (code != null && code.isNotEmpty) 'code': code.trim(),
-        'device': api!.platform,
+        ...fields,
+        'device': SkitApi.device,
         'deviceInfo': '${api!.platform} / Reel Max',
       }),
     );
     final authorization = string(result['authorization']);
     final info = object(result['info']);
     if (authorization.isEmpty || integer(info['id']) == 0) {
-      throw const ApiException('登录响应缺少账号或令牌，请联系管理员。');
+      throw const ApiException(
+        'The sign-in response is incomplete. Please try again.',
+      );
     }
+    _fillGoogleProfile(info, fields);
     await api!.setToken(authorization);
     user = _readUser(info);
     await api!.saveProfile(info, authorization);
     if (api!.token != authorization) return;
-    sessionError = null;
     notifyListeners();
   }
 
@@ -238,25 +291,61 @@ class AccountStore extends ChangeNotifier {
     final value = object(await api!.get('user/info'));
     if (token != api!.token) return;
     final info = value.containsKey('info') ? object(value['info']) : value;
-    if (integer(info['id']) == 0) throw const ApiException('用户资料返回不完整，请重试。');
+    if (integer(info['id']) == 0) {
+      throw const ApiException(
+        'Account details could not be loaded. Please try again.',
+      );
+    }
+    final previous = user;
+    if (previous != null && previous.id == integer(info['id'])) {
+      _fillGoogleProfile(info, previous.data);
+      if (previous.boundEmail.isNotEmpty && !info.containsKey('bindEmail')) {
+        info['bindEmail'] = previous.boundEmail;
+      }
+    }
     user = _readUser(info);
     await api!.saveProfile(info, token!);
     if (api!.token != token) return;
-    sessionError = null;
     notifyListeners();
   }
 
   Future<void> reloadProfile() async {
     try {
       await refreshProfile();
-    } catch (e) {
-      sessionError = profileError(e);
-      notifyListeners();
+    } on Exception {
+      // Keep the cached profile offline. SkitApi clears an expired session.
     }
   }
 
   Future<void> sendCode(String email) =>
       api!.post('user/sendVerifyCode', {'email': email.trim()});
+
+  Future<void> bindEmail(String email, String code) async {
+    final token = api!.token;
+    final id = user?.id;
+    if (token == null) throw const ApiException('Please sign in again.');
+    final address = email.trim();
+    final result = await api!.post('user/bindEmail', {
+      'email': address,
+      'code': code.trim(),
+    });
+    if (result == false) throw const ApiException('Unable to link this email.');
+    if (token != api!.token) return;
+    await reloadProfile();
+    final account = user;
+    if (token != api!.token ||
+        account == null ||
+        (id != null && account.id != id)) {
+      return;
+    }
+    // A successful bind can precede the updated profile, even on the next read.
+    if (account.boundEmail.isEmpty) {
+      account.data['bindEmail'] = address;
+      notifyListeners();
+      await api!.saveProfile(account.data, token);
+    }
+  }
+
   Future<void> resetPassword(String email, String code, String password) =>
       api!.post('user/resetEmailPassword', {
         'email': email.trim(),
@@ -336,19 +425,19 @@ class AccountStore extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    final google = live && supportsGoogleProfile && _isGoogle(user?.provider);
     user = null;
-    sessionError = null;
     final clearing = api?.setToken(null);
     notifyListeners();
     await clearing;
+    if (google) await signOutGoogle();
   }
 
   void setChinese(bool value) {
-    if (chinese == value) return;
-    chinese = value;
+    chinese = false;
     if (api != null) {
-      api!.language = value ? 'zh' : 'en';
-      api!.storage.write('reelmax-language', value ? 'zh' : 'en');
+      api!.language = 'en';
+      api!.storage.write('reelmax-language', 'en');
     }
     notifyListeners();
   }

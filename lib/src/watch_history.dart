@@ -34,4 +34,15 @@ class WatchHistory extends ChangeNotifier {
         .catchError((Object _) {});
     await _writes;
   }
+
+  Future<void> remove(String scope, int skitId) async {
+    await load(scope);
+    _rows[scope]!.removeWhere((row) => integer(row['skitId']) == skitId);
+    final value = jsonEncode(_rows[scope]);
+    notifyListeners();
+    _writes = _writes
+        .then((_) => storage.write('watch-history:$scope', value))
+        .catchError((Object _) {});
+    await _writes;
+  }
 }

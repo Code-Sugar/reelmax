@@ -4,7 +4,28 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 /// Each surface follows its own material in the prototype's CSS.
-enum GlassVariant { control, filter, play, navigation, selection }
+enum GlassVariant {
+  control,
+  filter,
+  play,
+  navigation,
+  selection,
+  homeFilter,
+  homePlay,
+}
+
+// A uniform loading surface has no detail to blur.
+class SolidGlassBackground extends InheritedWidget {
+  const SolidGlassBackground({
+    super.key,
+    required this.active,
+    required super.child,
+  });
+  final bool active;
+  @override
+  bool updateShouldNotify(SolidGlassBackground oldWidget) =>
+      oldWidget.active != active;
+}
 
 class Glass extends StatelessWidget {
   const Glass({
@@ -42,14 +63,27 @@ class Glass extends StatelessWidget {
       tint,
     );
     final border = BorderRadius.circular(radius);
+    final solid =
+        context
+            .dependOnInheritedWidgetOfExactType<SolidGlassBackground>()
+            ?.active ==
+        true;
     return SizedBox(
       width: width,
       height: height,
       child: CustomPaint(
-        foregroundPainter: _GlassShadowPainter(material, radius),
+        foregroundPainter:
+            material.selection || material.navigation || material.homeFilter
+            ? null
+            : _GlassShadowPainter(material, radius),
         child: ClipRRect(
           borderRadius: border,
-          child: BackdropFilter(
+          child: BackdropFilter.grouped(
+            enabled:
+                !solid &&
+                !material.selection &&
+                !material.homePlay &&
+                !(material.homeFilter && material.white),
             // Filter the sampled background only, keeping text and SVGs crisp.
             filter: ui.ImageFilter.compose(
               outer: ColorFilter.matrix(
@@ -129,17 +163,19 @@ class _GlassMaterial {
   bool get navigation => variant == GlassVariant.navigation;
   bool get selection => variant == GlassVariant.selection;
   bool get filter => variant == GlassVariant.filter;
-  bool get white => active && !play;
+  bool get homeFilter => variant == GlassVariant.homeFilter;
+  bool get homePlay => variant == GlassVariant.homePlay;
+  bool get white => active && !play && !homePlay;
 
-  double? get blur => navigation
-      ? 12
+  double? get blur => homeFilter
+      ? 3
       : play
       ? 8
       : filter
       ? 10
       : null;
-  double get saturation => navigation
-      ? 1.85
+  double get saturation => navigation || homeFilter
+      ? 1.12
       : play
       ? 1.65
       : filter
@@ -148,9 +184,9 @@ class _GlassMaterial {
   double get brightness => dark
       ? 1
       : navigation
-      ? 1.07
+      ? 1.01
       : 1.06;
-  double get contrast => navigation ? 1.04 : 1;
+  double get contrast => 1;
 
   List<Color> get colors {
     if (dark) return const [Color(0xeb080809), Color(0xeb080809)];
@@ -158,10 +194,6 @@ class _GlassMaterial {
     if (white) {
       return const [Colors.white, Color(0xe8f8f9fa), Color(0xe0edf1f2)];
     }
-    if (navigation) {
-      return const [Color(0x2effffff), Color(0x0dffffff), Color(0x6b070a0b)];
-    }
-    if (selection) return const [Color(0x33ffffff), Color(0x11ffffff)];
     if (red) {
       return const [Color(0x33ffffff), Color(0x29ff2d55), Color(0x6118080c)];
     }
@@ -182,8 +214,6 @@ class _GlassMaterial {
       ? null
       : white
       ? const [0, .55, 1]
-      : navigation
-      ? const [0, .36, .88]
       : filter
       ? const [0, .46, 1]
       : const [0, .48, 1];
@@ -201,61 +231,47 @@ class _GlassMaterial {
       : Colors.white.withValues(alpha: borderOpacity);
 
   List<BoxShadow> get shadows => [
-    BoxShadow(
-      color: Colors.black.withValues(
-        alpha: navigation
-            ? .48
-            : play
-            ? .30
-            : selection
-            ? .27
-            : white
-            ? .25
-            : filter
-            ? .22
-            : .24,
-      ),
-      offset: Offset(
-        0,
-        navigation
-            ? 16
-            : play
-            ? 9
-            : selection || white
-            ? 7
-            : 8,
-      ),
-      blurRadius: navigation
-          ? 42
-          : selection
-          ? 18
-          : play || filter
-          ? 24
-          : 22,
-    ),
-    if (!dark)
+    if (homePlay)
+      const BoxShadow(color: Color(0x40000000), blurRadius: 20)
+    else ...[
       BoxShadow(
-        color: tint != null
-            ? tint!.withValues(alpha: .18)
-            : white
-            ? const Color(0x4ddef8ff)
-            : play
-            ? const Color(0x1fffffff)
-            : navigation
-            ? const Color(0x149ae2d9)
-            : selection
-            ? const Color(0x1abef4f1)
-            : const Color(0x0fccf5ec),
-        blurRadius: white || navigation
-            ? 18
-            : selection
-            ? 12
-            : play
-            ? 15
-            : filter
-            ? 13
-            : 14,
+        color: Colors.black.withValues(
+          alpha: play
+              ? .30
+              : white
+              ? .25
+              : filter
+              ? .22
+              : .24,
+        ),
+        offset: Offset(
+          0,
+          play
+              ? 9
+              : white
+              ? 7
+              : 8,
+        ),
+        blurRadius: play || filter ? 24 : 22,
       ),
+      if (!dark)
+        BoxShadow(
+          color: tint != null
+              ? tint!.withValues(alpha: .18)
+              : white
+              ? const Color(0x4ddef8ff)
+              : play
+              ? const Color(0x1fffffff)
+              : const Color(0x0fccf5ec),
+          blurRadius: white
+              ? 18
+              : play
+              ? 15
+              : filter
+              ? 13
+              : 14,
+        ),
+    ],
   ];
 }
 
@@ -316,63 +332,58 @@ class _GlassPainter extends CustomPainter {
 
     canvas.save();
     canvas.clipRRect(outline);
-    canvas.drawRRect(
-      outline,
-      Paint()
-        ..shader = _cssLinear(
-          rect,
-          m.navigation ? 148 : 145,
-          m.colors,
-          m.stops,
-        ),
-    );
-
-    if (!m.dark) {
-      if (m.navigation) {
-        // The broad highlight and the lower aqua reflection belong to the bar.
+    if (m.homePlay || m.homeFilter && m.white) {
+      final paint = Paint()..color = Colors.white;
+      if (m.homePlay) {
+        paint.shader = const RadialGradient(
+          radius: 1.85,
+          colors: [Colors.white, Color(0xffa2a6aa)],
+        ).createShader(rect);
+      }
+      canvas.drawRRect(outline, paint);
+      canvas.restore();
+      return;
+    }
+    if (m.navigation || m.selection || m.homeFilter) {
+      canvas.drawRRect(
+        outline,
+        Paint()
+          ..color = m.selection
+              ? const Color(0x1affffff)
+              : const Color(0x24090909),
+      );
+      if (m.selection) {
+        _insetShadow(canvas, outline, Offset.zero, 2, const Color(0x40ffffff));
+      } else {
+        _insetShadow(canvas, outline, Offset.zero, 9, const Color(0x16000000));
+        _insetShadow(canvas, outline, Offset.zero, 3, const Color(0x36ffffff));
         canvas.drawRRect(
-          face,
+          outline.deflate(.45),
           Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = .9
             ..shader = _cssLinear(
               rect,
-              116,
+              140,
               const [
-                Color(0x52ffffff),
-                Color(0x00ffffff),
-                Color(0x00a4ecdf),
-                Color(0x29a4ecdf),
+                Color(0xe6ffffff),
+                Color(0x47ffffff),
+                Color(0x24ffffff),
+                Color(0x8cffffff),
               ],
-              const [0, .26, .62, 1],
+              const [0, .32, .68, 1],
             ),
         );
-        _radial(
-          canvas,
-          face,
-          const Offset(.18, 0),
-          const Color(0x52ffffff),
-          .34,
-        );
-        canvas.drawOval(
-          Rect.fromLTWH(
-            size.width * .08,
-            size.height - 18,
-            size.width * .84,
-            34,
-          ),
-          Paint()
-            ..color = const Color(0x298fe8d6)
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 15),
-        );
-      } else if (m.selection) {
-        // A separate convex lens, not the same dark material as the bar.
-        _radial(
-          canvas,
-          face,
-          const Offset(.48, -.06),
-          const Color(0x6bffffff),
-          .48,
-        );
-      } else if (m.filter || (!m.white && !m.play)) {
+      }
+      canvas.restore();
+      return;
+    }
+    canvas.drawRRect(
+      outline,
+      Paint()..shader = _cssLinear(rect, 145, m.colors, m.stops),
+    );
+    if (!m.dark) {
+      if (m.filter || (!m.white && !m.play)) {
         canvas.drawRRect(
           face,
           Paint()
@@ -390,40 +401,23 @@ class _GlassPainter extends CustomPainter {
       _insetShadow(
         canvas,
         face,
-        Offset(0, m.play || m.white || m.navigation || m.selection ? -2 : -1.5),
-        m.play || m.white || m.selection
-            ? 5
-            : m.navigation
-            ? 4
-            : 3,
+        Offset(0, m.play || m.white ? -2 : -1.5),
+        m.play || m.white ? 5 : 3,
         m.white
             ? const Color(0x2e768b94)
             : m.play
             ? const Color(0x2b4d666d)
-            : m.selection
-            ? const Color(0x38081519)
             : const Color(0x3d010a0c),
       );
       _insetShadow(
         canvas,
         face,
-        Offset(
-          0,
-          m.play
-              ? 1.5
-              : m.navigation
-              ? 1.4
-              : 1.2,
-        ),
+        Offset(0, m.play ? 1.5 : 1.2),
         m.play || m.white ? 2 : 1,
         m.play || m.white
             ? Colors.white
             : m.filter
             ? const Color(0x94ffffff)
-            : m.selection
-            ? const Color(0x9cffffff)
-            : m.navigation
-            ? const Color(0x99ffffff)
             : const Color(0xadffffff),
       );
     }
@@ -436,36 +430,6 @@ class _GlassPainter extends CustomPainter {
         ..strokeWidth = 1,
     );
     canvas.restore();
-  }
-
-  void _radial(
-    Canvas canvas,
-    RRect face,
-    Offset fraction,
-    Color color,
-    double stop,
-  ) {
-    final rect = face.outerRect;
-    final center = Offset(
-      rect.left + rect.width * fraction.dx,
-      rect.top + rect.height * fraction.dy,
-    );
-    final extent = [
-      rect.topLeft,
-      rect.topRight,
-      rect.bottomLeft,
-      rect.bottomRight,
-    ].map((corner) => (corner - center).distance).reduce(math.max);
-    canvas.drawRRect(
-      face,
-      Paint()
-        ..shader = ui.Gradient.radial(
-          center,
-          extent,
-          [color, color.withValues(alpha: 0)],
-          [0, stop],
-        ),
-    );
   }
 
   void _insetShadow(

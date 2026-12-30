@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -149,6 +150,7 @@ class _AppShell extends StatefulWidget {
 
 class _AppShellState extends State<_AppShell> {
   final navigator = GlobalKey<NavigatorState>();
+  final heroes = HeroController();
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: false,
@@ -167,6 +169,7 @@ class _AppShellState extends State<_AppShell> {
           children: [
             Navigator(
               key: navigator,
+              observers: [heroes],
               onGenerateRoute: (_) => PageRouteBuilder<void>(
                 pageBuilder: (_, animation, secondary) => AnimatedBuilder(
                   animation: secondary,
@@ -177,7 +180,7 @@ class _AppShellState extends State<_AppShell> {
                       child: child,
                     ),
                   ),
-                  child: const _Tabs(),
+                  child: _Tabs(secondary),
                 ),
                 transitionsBuilder: (_, animation, secondary, child) => child,
               ),
@@ -192,22 +195,147 @@ class _AppShellState extends State<_AppShell> {
 }
 
 class _Tabs extends StatefulWidget {
-  const _Tabs();
+  const _Tabs(this.secondary);
+  final Animation<double> secondary;
   @override
   State<_Tabs> createState() => _TabsState();
 }
 
-class _TabsState extends State<_Tabs> {
+class _TabsState extends State<_Tabs> with SingleTickerProviderStateMixin {
+  late final _travel = AnimationController(
+    vsync: this,
+    duration: pageEnterMotion,
+    value: 1,
+  );
+  var _start = (center: 0.0, stretch: 0.0);
+  double _direction = 0;
+  Timer? _warmup;
+  bool _warming = false;
+  final _preview = SnapshotController();
+
+  @override
+  void initState() {
+    super.initState();
+    // Join startup's catalog request even if it is still loading at first paint.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || tab != 0 || visited.contains(1)) return;
+      final account = context
+          .getInheritedWidgetOfExactType<AccountScope>()
+          ?.notifier;
+      if (account?.live != true) return;
+      setState(() => visited.add(1));
+      // Let the catalog icons resolve under the 360 ms startup fade.
+      // An early tap cancels this work and captures the live page instead.
+      _warmup = Timer(const Duration(milliseconds: 120), () {
+        if (tab != 0 ||
+            routeCount != 0 ||
+            !_travel.isCompleted ||
+            WidgetsBinding.instance.lifecycleState !=
+                AppLifecycleState.resumed ||
+            MediaQuery.disableAnimationsOf(context)) {
+          return;
+        }
+        _preview.allowSnapshotting = true;
+        setState(() => _warming = true);
+      });
+    });
+    _travel.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        _preview.allowSnapshotting = false;
+      }
+    });
+  }
+
+  void _select(int next, {bool history = false}) {
+    if (next == tab) return;
+    _warmup?.cancel();
+    _warming = false;
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    _preview.allowSnapshotting = next == 1 && !reduced;
+    _start = _capsule(_start, tab, _travel.value);
+    _direction = (next - tab).sign.toDouble();
+    setState(() {
+      tab = next;
+      visited.add(next);
+      if (history) historyRequest++;
+    });
+    if (reduced) {
+      _travel.value = 1;
+    } else {
+      _travel.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _warmup?.cancel();
+    _preview.dispose();
+    _travel.dispose();
+    super.dispose();
+  }
+
+  Widget _enterPage(BuildContext context, Widget? child) {
+    final remaining = tab == 0
+        ? 0.0
+        : 1 -
+              const Interval(
+                0,
+                .6875,
+                curve: Curves.easeOutCubic,
+              ).transform(_travel.value);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Transform.translate(
+          offset: Offset(_direction * remaining * 10, 0),
+          child: AnimatedBuilder(
+            animation: widget.secondary,
+            builder: (_, page) => TransitionSnapshot(
+              page: tab,
+              active:
+                  ((tab != 0 || detailOpen) && widget.secondary.isAnimating) ||
+                  ((tab == 3 || (tab == 1 && !AccountScope.of(context).live)) &&
+                      _travel.isAnimating),
+              child: page!,
+            ),
+            child: child,
+          ),
+        ),
+        if (remaining > 0)
+          IgnorePointer(
+            child: ColoredBox(
+              color: canvasColor.withValues(alpha: remaining * .18),
+            ),
+          ),
+      ],
+    );
+  }
+
   int tab = 0;
+  int historyRequest = 0;
   final visited = <int>{0};
+  // Keep the preloaded catalog intact when only the active tab changes.
+  late final _catalog = LiveCategory(
+    preview: _preview,
+    openPoster: openDetail,
+    openDetail: openDetail,
+    onOpenHistory: () => _select(2, history: true),
+  );
   bool detailOpen = false;
   int routeCount = 0;
   final likedDramas = <String>{};
-  Future<void> openPage(Widget page) async {
+  Future<void> openPage(Widget page, {bool sharedPoster = false}) async {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => routeCount++);
     try {
-      await Navigator.of(context).push(reelRoute(page));
+      await Navigator.of(context).push(
+        reelRoute(
+          page,
+          sharedPoster: sharedPoster,
+          detail: page is LiveDetail || page is DetailPage,
+          reduced: MediaQuery.disableAnimationsOf(context),
+        ),
+      );
     } finally {
       if (mounted) setState(() => routeCount--);
     }
@@ -223,20 +351,27 @@ class _TabsState extends State<_Tabs> {
           )
         : SearchPage(openDetail: openDetail, showBack: true),
   );
-  Future<void> openDetail(DramaInfo drama) async {
+  Future<void> openDetail(
+    DramaInfo drama, [
+    Object? posterTag,
+    PreviewSource? preview,
+  ]) async {
     if (detailOpen) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => detailOpen = true);
     await openPage(
       drama.serverId != null
-          ? LiveDetail(drama: drama)
+          ? LiveDetail(drama: drama, posterTag: posterTag, preview: preview)
           : DetailPage(
               drama: drama,
+              cast: detailCast,
+              recommendations: [searchDramas[0], searchDramas[2]],
               initialLiked: likedDramas.contains(drama.id),
               onLiked: (value) => value
                   ? likedDramas.add(drama.id)
                   : likedDramas.remove(drama.id),
             ),
+      sharedPoster: posterTag != null,
     );
     if (mounted) setState(() => detailOpen = false);
   }
@@ -247,47 +382,84 @@ class _TabsState extends State<_Tabs> {
     child: Stack(
       fit: StackFit.expand,
       children: [
-        IndexedStack(
-          index: tab,
-          children: [
-            for (var index = 0; index < 4; index++)
-              TickerMode(
-                enabled: tab == index,
-                child: !visited.contains(index)
-                    ? const SizedBox.shrink()
-                    : switch (index) {
-                        0 =>
-                          AccountScope.of(context).live
-                              ? LiveHome(
-                                  active: tab == 0 && routeCount == 0,
-                                  openDetail: openDetail,
-                                  openSearch: openSearch,
-                                )
-                              : HomePage(
-                                  openDetail: openDetail,
-                                  active: tab == 0 && routeCount == 0,
-                                  openSearch: openSearch,
-                                ),
-                        1 =>
-                          AccountScope.of(context).live
-                              ? LiveCategory(openDetail: openDetail)
-                              : CategoryPage(openDetail: openDetail),
-                        2 =>
-                          AccountScope.of(context).live
-                              ? LiveListPage(
-                                  title: 'List',
-                                  path: 'skit/myCollectList',
-                                  library: true,
-                                  openDetail: openDetail,
-                                )
-                              : LibraryPage(openDetail: openDetail),
-                        _ => ProfilePage(
-                          openPage: openPage,
-                          openSearch: openSearch,
-                        ),
-                      },
+        AnimatedBuilder(
+          animation: _travel,
+          builder: _enterPage,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              IndexedStack(
+                index: tab,
+                children: [
+                  for (var index = 0; index < 4; index++)
+                    TickerMode(
+                      enabled: tab == index,
+                      child: !visited.contains(index)
+                          ? const SizedBox.shrink()
+                          : switch (index) {
+                              0 =>
+                                AccountScope.of(context).live
+                                    ? LiveHome(
+                                        active: tab == 0 && routeCount == 0,
+                                        openDetail: openDetail,
+                                        openPreview: (drama, link) =>
+                                            openDetail(drama, null, link),
+                                        openSearch: openSearch,
+                                      )
+                                    : HomePage(
+                                        openDetail: openDetail,
+                                        active: tab == 0 && routeCount == 0,
+                                        openSearch: openSearch,
+                                      ),
+                              1 =>
+                                AccountScope.of(context).live
+                                    ? const SizedBox.shrink()
+                                    : CategoryPage(openDetail: openDetail),
+                              2 =>
+                                AccountScope.of(context).live
+                                    ? LiveListPage(
+                                        title: 'List',
+                                        path: 'skit/myCollectList',
+                                        library: true,
+                                        historyRequest: historyRequest,
+                                        openDetail: openDetail,
+                                      )
+                                    : LibraryPage(openDetail: openDetail),
+                              _ => ProfilePage(
+                                openPage: openPage,
+                                openSearch: openSearch,
+                              ),
+                            },
+                    ),
+                ],
               ),
-          ],
+              // IndexedStack skips painting hidden tabs. Paint the catalog outside
+              // the clipped viewport once so the first transition can reuse it.
+              if (visited.contains(1) && AccountScope.of(context).live)
+                Offstage(
+                  offstage: tab != 1 && !_warming,
+                  child: ExcludeFocus(
+                    excluding: tab != 1,
+                    child: ExcludeSemantics(
+                      excluding: tab != 1,
+                      child: TickerMode(
+                        enabled: tab == 1,
+                        child: FractionalTranslation(
+                          translation: _warming
+                              ? const Offset(1, 0)
+                              : Offset.zero,
+                          child: SnapshotWidget(
+                            controller: _preview,
+                            autoresize: true,
+                            child: _catalog,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
         Positioned(
           left: MediaQuery.sizeOf(context).width * .1,
@@ -300,14 +472,9 @@ class _TabsState extends State<_Tabs> {
               duration: pageExitMotion,
               child: _TabBar(
                 selected: tab,
-                onChange: (value) {
-                  if (tab != value) {
-                    setState(() {
-                      tab = value;
-                      visited.add(value);
-                    });
-                  }
-                },
+                onChange: _select,
+                travel: _travel,
+                start: _start,
               ),
             ),
           ),
@@ -317,34 +484,89 @@ class _TabsState extends State<_Tabs> {
   );
 }
 
+// Use tab slots as units so interrupted motion survives changes in bar width.
+typedef _Capsule = ({double center, double stretch});
+
+_Capsule _capsule(_Capsule start, int target, double t) {
+  if (t == 1) return (center: target.toDouble(), stretch: 0.0);
+  final distance = target - start.center;
+  final progress = const Cubic(.28, .72, .32, 1.06).transform(t);
+  final pulse = math.sin(math.pi * Curves.easeOutQuad.transform(t));
+  final stretch =
+      start.stretch * (1 - pulse) * (1 - t) +
+      .12 * pulse * math.min(1.0, distance.abs());
+  final center = start.center + distance * progress;
+  return (center: center.clamp(stretch / 2, 3 - stretch / 2), stretch: stretch);
+}
+
 class _TabBar extends StatelessWidget {
-  const _TabBar({required this.selected, required this.onChange});
+  const _TabBar({
+    required this.selected,
+    required this.onChange,
+    required this.travel,
+    required this.start,
+  });
+  final Animation<double> travel;
+  final _Capsule start;
   final int selected;
   final ValueChanged<int> onChange;
   @override
   Widget build(BuildContext context) => Glass(
     variant: GlassVariant.navigation,
-    height: 62,
-    radius: 32,
-    blur: 12,
-    borderOpacity: .38,
+    height: 60,
+    radius: 30,
+    blur: 4,
+    borderOpacity: .26,
     child: LayoutBuilder(
       builder: (_, constraints) {
         final itemWidth = (constraints.maxWidth - 10) / 4;
         return Stack(
           children: [
-            AnimatedPositioned(
-              duration: motion,
-              curve: spring,
-              top: 5,
-              bottom: 5,
-              left: 5 + itemWidth * selected,
-              width: itemWidth,
-              child: const Glass(
-                variant: GlassVariant.selection,
-                radius: 27,
-                borderOpacity: .42,
-                child: SizedBox.expand(),
+            Positioned(
+              top: 7.5,
+              bottom: 7.5,
+              left: 10,
+              width: itemWidth - 10,
+              child: AnimatedBuilder(
+                animation: travel,
+                child: const Glass(
+                  key: ValueKey('tab-selection'),
+                  variant: GlassVariant.selection,
+                  radius: 23,
+                  borderOpacity: .12,
+                  child: SizedBox.expand(),
+                ),
+                builder: (_, glass) {
+                  final pose = _capsule(start, selected, travel.value);
+                  final direction = (selected - start.center).sign;
+                  return Transform.translate(
+                    offset: Offset(itemWidth * pose.center, 0),
+                    child: Transform.scale(
+                      scaleX: 1 + pose.stretch,
+                      scaleY: 1 - pose.stretch * .25,
+                      child: DecoratedBox(
+                        position: DecorationPosition.foreground,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(27),
+                          gradient: RadialGradient(
+                            center: Alignment(
+                              direction * (.76 - travel.value * .62),
+                              -.85,
+                            ),
+                            radius: .9,
+                            colors: [
+                              Colors.white.withValues(
+                                alpha: pose.stretch * 1.7,
+                              ),
+                              Colors.transparent,
+                            ],
+                          ),
+                        ),
+                        child: glass,
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
             Padding(
@@ -357,19 +579,45 @@ class _TabBar extends StatelessWidget {
                         key: ValueKey('tab-$i'),
                         label: tr(
                           context,
-                          ['Today', '分类', 'List', 'Profile'][i],
+                          ['Today', 'Category', 'List', 'Profile'][i],
                         ),
                         selected: i == selected,
                         onTap: () => onChange(i),
                         child: Center(
-                          child: AnimatedScale(
-                            scale: selected == i ? 1.08 : 1,
-                            duration: motion,
-                            curve: spring,
-                            child: Glyph(
-                              '${['play', 'category', 'bookmark', 'profile'][i]}-${selected == i ? 'active' : 'inactive'}',
-                              size: 28,
-                            ),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween(end: selected == i ? 1.0 : 0.0),
+                            duration: MediaQuery.disableAnimationsOf(context)
+                                ? Duration.zero
+                                : const Duration(milliseconds: 160),
+                            curve: Curves.easeOut,
+                            builder: (_, value, _) {
+                              final name = [
+                                'play',
+                                'category',
+                                'bookmark',
+                                'profile',
+                              ][i];
+                              return Transform.scale(
+                                scale: 1 + .08 * value,
+                                child: Stack(
+                                  children: [
+                                    if (value < 1)
+                                      Opacity(
+                                        opacity: 1 - value,
+                                        child: Glyph(
+                                          '$name-inactive',
+                                          size: 28,
+                                        ),
+                                      ),
+                                    if (value > 0)
+                                      Opacity(
+                                        opacity: value,
+                                        child: Glyph('$name-active', size: 28),
+                                      ),
+                                  ],
+                                ),
+                              );
+                            },
                           ),
                         ),
                       ),

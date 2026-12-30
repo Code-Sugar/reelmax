@@ -73,7 +73,13 @@ public abstract class VideoPlayer implements VideoPlayerInstanceApi {
       trackSelector = (DefaultTrackSelector) exoPlayer.getTrackSelector();
     }
 
-    exoPlayer.setMediaItem(mediaItem);
+    if (mediaItem.localConfiguration != null
+        && mediaItem.localConfiguration.tag instanceof Long startPositionMs
+        && startPositionMs > 0) {
+      exoPlayer.setMediaItem(mediaItem, startPositionMs);
+    } else {
+      exoPlayer.setMediaItem(mediaItem);
+    }
     exoPlayer.prepare();
     exoPlayer.addListener(createExoPlayerEventListener(exoPlayer, surfaceProducer));
     setAudioAttributes(exoPlayer, options.mixWithOthers);

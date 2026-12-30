@@ -60,6 +60,17 @@ public abstract class VideoAsset {
   }
 
   @Nullable protected final String assetUrl;
+  @Nullable String initialQuality;
+  boolean mutedPreview;
+
+  public boolean isMutedPreview() {
+    return mutedPreview;
+  }
+
+  @Nullable
+  public String getInitialQuality() {
+    return initialQuality;
+  }
 
   protected VideoAsset(@Nullable String assetUrl) {
     this.assetUrl = assetUrl;

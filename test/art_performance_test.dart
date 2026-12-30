@@ -5,6 +5,160 @@ import 'package:reelmax/src/design.dart';
 void main() {
   const url = 'https://example.test/poster.jpg';
 
+  testWidgets('cached cover still fades in after its image frame is ready', (
+    tester,
+  ) async {
+    const asset = 'assets/battle-of-two-cities.png';
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+    );
+    await tester.runAsync(() async {
+      await precacheImage(
+        const AssetImage(asset),
+        tester.element(find.byType(Scaffold)),
+      );
+    });
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 180,
+            height: 260,
+            child: Art('battle-of-two-cities.png'),
+          ),
+        ),
+      ),
+    );
+    final fade = find.descendant(
+      of: find.byType(Art),
+      matching: find.byType(FadeTransition),
+    );
+    await tester.pump();
+    expect(tester.widget<FadeTransition>(fade).opacity.value, 0);
+    await tester.pump(const Duration(milliseconds: 140));
+    expect(
+      tester.widget<FadeTransition>(fade).opacity.value,
+      inExclusiveRange(0, 1),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<FadeTransition>(fade).opacity.value, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cached detail cover appears without the reveal delay', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox.expand())),
+    );
+    await tester.runAsync(() async {
+      await precacheImage(
+        const AssetImage('assets/battle-of-two-cities.png'),
+        tester.element(find.byType(Scaffold)),
+      );
+    });
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 300,
+            height: 300,
+            child: Art(
+              'battle-of-two-cities.png',
+              eager: true,
+              previewFromCache: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.byType(FadeTransition), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('scrollable artwork loads only after entering the viewport', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                SizedBox(
+                  key: ValueKey('visible-art'),
+                  width: 300,
+                  height: 120,
+                  child: Art('battle-of-two-cities.png'),
+                ),
+                SizedBox(height: 1000),
+                SizedBox(
+                  key: ValueKey('offscreen-art'),
+                  width: 300,
+                  height: 120,
+                  child: Art('poster-greendale.png'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('visible-art')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('offscreen-art')),
+        matching: find.byType(Image),
+      ),
+      findsNothing,
+    );
+
+    await tester.drag(
+      find.byType(SingleChildScrollView),
+      const Offset(0, -1100),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('offscreen-art')),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('eager detail artwork starts on its first scroll frame', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SizedBox(
+              width: 300,
+              height: 300,
+              child: Art('battle-of-two-cities.png', eager: true),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(Image), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('expanding artwork keeps one image cache key', (tester) async {
     ImageProvider? first;
     for (final size in [80.0, 240.0, 390.0]) {
@@ -106,6 +260,17 @@ void main() {
     final first = await render(100, 150);
     expect(first.pixelWidth, 384);
     expect(first.pixelHeight, 512);
+    expect(
+      artNetworkProvider(
+        url,
+        width: 100,
+        height: 150,
+        devicePixelRatio: 3,
+        scale: 1.1,
+      ),
+      first,
+      reason: 'Startup precaching must share Art image cache keys.',
+    );
     final nearby = await render(101, 151);
     expect(
       nearby,

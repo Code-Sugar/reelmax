@@ -25,7 +25,7 @@ class _StorePageState extends State<StorePage> {
     final store = AccountScope.of(context);
     try {
       if (!store.signedIn) {
-        await Navigator.of(context).push(reelRoute(const AuthPage()));
+        await showLoginDrawer(context);
       }
       if (!mounted || !store.signedIn) return;
       await Navigator.of(context).push(reelRoute(CheckoutPage(offer: offer)));
@@ -48,6 +48,7 @@ class _StorePageState extends State<StorePage> {
         children: [
           AccountButton(
             key: const ValueKey('store-continue'),
+            animateLabel: true,
             text: currentPlan
                 ? tr(context, 'Current plan', '当前套餐')
                 : tr(
@@ -77,246 +78,37 @@ class _StorePageState extends State<StorePage> {
           selected: tab,
           onChanged: (value) => setState(() => tab = value),
         ),
-        const SizedBox(height: 24),
-        if (tab == 0) ...[
-          CinemaBanner(
-            height: 220,
-            title: tr(context, 'Stay for the\nwhole story.', '好故事，\n一集也不错过。'),
-            subtitle: tr(
-              context,
-              'Every episode. One membership.',
-              '一个会员，畅享全部剧集。',
-            ),
+        const SizedBox(height: 18),
+        StoreHeader(coins: tab == 1),
+        if (tab == 1) const CoinOfferHeading(),
+        for (final (index, item)
+            in (tab == 0 ? subscriptionOffers : coinOffers).indexed)
+          StoreOfferTile(
+            key: ValueKey(tab == 0 ? 'plan-${item.id}' : item.id),
+            title: item.title,
+            subtitle: tab == 0
+                ? (index == 1
+                      ? 'Save 50% with annual'
+                      : '30 days of full access')
+                : (item.bonus > 0
+                      ? '+${numberText(item.bonus)} bonus coins'
+                      : ''),
+            amount: item.price,
+            selected: item == offer,
+            onTap: () => setState(() {
+              if (tab == 0) {
+                plan = index;
+              } else {
+                pack = index;
+              }
+            }),
           ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              const Icon(
-                Icons.play_circle_outline,
-                size: 16,
-                color: accountMint,
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  tr(context, 'All 20 demo episodes included', '解锁全部 20 集演示剧集'),
-                  style: type(12, color: accountMint),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 28),
+        if (tab == 0)
           Text(
-            tr(context, 'Choose your plan', '选择订阅套餐'),
-            style: type(16, weight: 600),
-          ),
-          const SizedBox(height: 14),
-          for (var index = 0; index < subscriptionOffers.length; index++) ...[
-            if (index > 0) const SizedBox(height: 12),
-            planTile(context, index),
-          ],
-          const SizedBox(height: 18),
-          Text(
-            tr(
-              context,
-              'Your membership starts as soon as checkout is complete.',
-              '完成演示购买后，会员权益立即生效。',
-            ),
+            'All 20 demo episodes included. Your membership starts as soon as checkout is complete.',
             style: type(11, color: accountMuted, height: 1.5),
           ),
-        ] else ...[
-          const SizedBox(height: 10),
-          Center(
-            child: Text(
-              tr(context, 'Available balance', '可用金币'),
-              style: type(12, color: accountMuted),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const CoinMark(size: 29),
-              const SizedBox(width: 12),
-              Text(
-                numberText(store.user?.balance ?? 0),
-                key: const ValueKey('store-balance'),
-                style: type(46, weight: 550, spacing: -1.8),
-              ),
-            ],
-          ),
-          const SizedBox(height: 34),
-          Text(
-            tr(context, 'Choose a coin pack', '选择金币包'),
-            style: type(17, weight: 600, spacing: -.3),
-          ),
-          const SizedBox(height: 16),
-          for (var row = 0; row < 2; row++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Row(
-                children: [
-                  Expanded(child: coinTile(context, row * 2)),
-                  const SizedBox(width: 12),
-                  Expanded(child: coinTile(context, row * 2 + 1)),
-                ],
-              ),
-            ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.redeem_outlined, size: 17, color: accountGold),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  tr(
-                    context,
-                    'A little extra, on us. Bonus coins arrive with your purchase.',
-                    '购买即享额外赠送，奖励金币随充值一起到账。',
-                  ),
-                  style: type(12, color: accountMuted, height: 1.5),
-                ),
-              ),
-            ],
-          ),
-        ],
       ],
-    );
-  }
-
-  Widget selectionSurface({required bool selected, required Widget child}) =>
-      AnimatedContainer(
-        duration: motion,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(17),
-          border: Border.all(
-            color: selected ? const Color(0xffb9c7bd) : const Color(0x25ffffff),
-          ),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: selected
-                ? const [Color(0x29d1e0d4), Color(0x087c9d86)]
-                : const [Color(0x0cffffff), Color(0x04ffffff)],
-          ),
-        ),
-        child: child,
-      );
-
-  Widget planTile(BuildContext context, int index) {
-    final offer = subscriptionOffers[index];
-    return Pressable(
-      key: ValueKey('plan-${offer.id}'),
-      label: offer.title,
-      selected: plan == index,
-      onTap: () => setState(() => plan = index),
-      child: selectionSurface(
-        selected: plan == index,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 19),
-          child: Row(
-            children: [
-              Icon(
-                plan == index
-                    ? Icons.radio_button_checked
-                    : Icons.radio_button_off,
-                size: 18,
-                color: plan == index ? ink : accountMuted,
-              ),
-              const SizedBox(width: 13),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      tr(context, offer.title, offer.chineseTitle),
-                      style: type(15, weight: 550),
-                    ),
-                    const SizedBox(height: 7),
-                    Text(
-                      tr(
-                        context,
-                        index == 1
-                            ? 'Save 50% with annual'
-                            : '30 days of full access',
-                        index == 1 ? '年度订阅节省 50%' : '畅享 30 天会员权益',
-                      ),
-                      style: type(10, color: accountMuted),
-                    ),
-                  ],
-                ),
-              ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(offer.price, style: type(23, weight: 600, spacing: -.5)),
-                  const SizedBox(height: 6),
-                  Text(
-                    tr(
-                      context,
-                      index == 0 ? 'per month' : 'per year',
-                      index == 0 ? '每月' : '每年',
-                    ),
-                    style: type(10, color: accountMuted),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget coinTile(BuildContext context, int index) {
-    final offer = coinOffers[index];
-    return Pressable(
-      key: ValueKey(offer.id),
-      label: offer.title,
-      selected: pack == index,
-      onTap: () => setState(() => pack = index),
-      child: selectionSurface(
-        selected: pack == index,
-        child: SizedBox(
-          height: 140,
-          child: Padding(
-            padding: const EdgeInsets.all(17),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const CoinMark(size: 20),
-                    const Spacer(),
-                    if (pack == index)
-                      const Icon(Icons.check_rounded, size: 16, color: ink),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  numberText(offer.coins),
-                  style: type(27, weight: 600, spacing: -.7),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  offer.bonus > 0
-                      ? tr(
-                          context,
-                          '+${numberText(offer.bonus)} bonus',
-                          '+${numberText(offer.bonus)} 赠送',
-                        )
-                      : tr(context, 'Starter pack', '轻享金币包'),
-                  style: type(10, color: accountGold),
-                ),
-                const Spacer(),
-                Text(offer.price, style: type(13, weight: 500)),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="96" viewBox="0 0 112 96" fill="none">
+  <defs>
+    <linearGradient id="inside" x2=".2" y2="1">
+      <stop stop-color="#F9DFA5"/>
+      <stop offset=".42" stop-color="#AE844C"/>
+      <stop offset="1" stop-color="#55391B"/>
+    </linearGradient>
+    <linearGradient id="face" x1=".06" y1=".44" x2=".96" y2=".7">
+      <stop stop-color="#CCAC6D"/>
+      <stop offset=".19" stop-color="#FFF0C4"/>
+      <stop offset=".45" stop-color="#EBCD92"/>
+      <stop offset=".78" stop-color="#B38A4E"/>
+      <stop offset="1" stop-color="#F9E3AD"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".2" y1="0" x2=".65" y2="1">
+      <stop stop-color="#FFFBE9"/>
+      <stop offset=".6" stop-color="#FDE5AF"/>
+      <stop offset="1" stop-color="#A57E42"/>
+    </linearGradient>
+    <linearGradient id="band">
+      <stop stop-color="#896637"/>
+      <stop offset=".12" stop-color="#D7B274"/>
+      <stop offset=".28" stop-color="#FFEDC0"/>
+      <stop offset=".6" stop-color="#C3A064"/>
+      <stop offset=".82" stop-color="#95703D"/>
+      <stop offset="1" stop-color="#EED29A"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#170C00" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#170C00" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="54" cy="84" rx="48" ry="10" fill="url(#shadow)"/>
+  <g transform="rotate(10 56 48)" stroke-linejoin="round">
+    <path d="M21 53L26 23Q27 20 30 22L56 41L82 22Q85 20 86 23L91 53L56 67Z" fill="url(#inside)" stroke="url(#rim)" stroke-width="1.3"/>
+    <path d="M12 33Q11 27 16 30L34 41Q37 43 39 39L54 14Q56 10 59 15L73 39Q75 43 78 41L97 30Q102 27 100 34L91 71Q90 78 56 79Q22 78 21 71Z" fill="url(#band)" stroke="#C69D5B" stroke-width="1.2"/>
+    <path d="M12 30Q11 24 16 27L34 38Q37 40 39 36L54 11Q56 8 59 12L73 36Q75 40 78 38L97 27Q102 24 100 31L92 62Q56 73 20 62Z" fill="url(#face)" stroke="url(#rim)" stroke-width="1.8"/>
+    <path d="M15 30L35 42L23 60Z" fill="#FFF6D9" fill-opacity=".42"/>
+    <path d="M39 40L55 13L44 66L23 62Z" fill="#FFF8E1" fill-opacity=".26"/>
+    <path d="M57 13L73 40L90 62L66 66Z" fill="#916331" fill-opacity=".19"/>
+    <path d="M97 30L76 42L90 60Z" fill="#FFECB4" fill-opacity=".4"/>
+    <path d="M21 65Q56 76 91 65L90 71Q88 76 56 77Q24 76 22 71Z" fill="url(#band)" stroke="url(#rim)" stroke-width="1.3"/>
+    <path d="M50 39Q50 36 53 37.5L65 45Q68 47 65 49L53 56Q50 57 50 54Z" fill="#FFECC0"/>
+    <path d="M50 37Q50 34 53 35.5L65 43Q68 45 65 47L53 54Q50 55 50 52Z" fill="#805C31"/>
+  </g>
+  <path d="M16 3Q17 12 25 13Q17 14 16 23Q15 14 7 13Q15 12 16 3Z" fill="#FFF8D9"/>
+  <path d="M94 13Q95 19 100 20Q95 21 94 27Q93 21 88 20Q93 19 94 13Z" fill="#FFE6A9"/>
+</svg>

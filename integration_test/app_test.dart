@@ -83,7 +83,7 @@ void main() {
     await binding.takeScreenshot('detail-content');
     await tap(find.byKey(const ValueKey('detail-episode-1')));
     expect(find.text('Episodes 04'), findsOneWidget);
-    await tap(label('返回详情页'));
+    await tap(label('Back to details'));
     await tester.drag(
       find.byKey(const ValueKey('detail-scroll')),
       const Offset(0, 900),
@@ -96,11 +96,11 @@ void main() {
         .last
         .controller;
     expect(player.value.hasError, isFalse);
-    await tap(label('暂停'));
+    await tap(label('Pause'));
     await player.seekTo(const Duration(seconds: 2));
     await tester.pump(const Duration(milliseconds: 500));
     expect(player.value.position.inMilliseconds, greaterThanOrEqualTo(1900));
-    expectCompactHeader(label('返回详情页'));
+    expectCompactHeader(label('Back to details'));
     await binding.takeScreenshot('player');
     await tap(find.byKey(const ValueKey('player-collect')));
     expect(find.text('Saved'), findsOneWidget);
@@ -111,7 +111,7 @@ void main() {
     }
     await binding.takeScreenshot('player-quality');
     await tap(find.byKey(const ValueKey('quality-option-1080p')));
-    expect(label('清晰度 1080p'), findsOneWidget);
+    expect(label('Quality 1080p'), findsOneWidget);
     await binding.takeScreenshot('player-quality-1080p');
     expect(player.value.isPlaying, isFalse);
     expect(player.value.position.inMilliseconds, greaterThanOrEqualTo(1900));
@@ -132,7 +132,7 @@ void main() {
     await tap(find.byKey(const ValueKey('player-list')));
     await tap(find.byKey(const ValueKey('episode-option-3')));
     expect(find.text('Episodes 03'), findsOneWidget);
-    await tap(label('暂停'));
+    await tap(label('Pause'));
     await player.seekTo(const Duration(seconds: 2));
     await tester.pump(const Duration(milliseconds: 500));
     final heading = tester
@@ -182,8 +182,8 @@ void main() {
       find.text('Episodes ${expected.toString().padLeft(2, '0')}'),
       findsOneWidget,
     );
-    await tap(label('返回详情页'));
-    await tap(label('返回上一页'));
+    await tap(label('Back to details'));
+    await tap(label('Back to previous page'));
     await tap(find.byKey(const ValueKey('tab-1')));
     expectCompactHeader(find.text('Reel Max'));
     await binding.takeScreenshot('category');
@@ -192,16 +192,16 @@ void main() {
       tester.widget<Text>(find.byKey(const ValueKey('detail-title'))).data,
       'My Sister Covets',
     );
-    await tap(label('返回上一页'));
+    await tap(label('Back to previous page'));
     await tap(find.byKey(const ValueKey('tab-2')));
     expectCompactHeader(find.text('list'));
     await binding.takeScreenshot('library');
-    await tap(label('打开 My Sister Covets MyFiancé').first);
+    await tap(label('Open My Sister Covets MyFiancé').first);
     expect(
       tester.widget<Text>(find.byKey(const ValueKey('detail-title'))).data,
       'My Sister Covets MyFiancé',
     );
-    await tap(label('返回上一页'));
+    await tap(label('Back to previous page'));
     await tap(find.byKey(const ValueKey('tab-3')));
     await tap(find.byKey(const ValueKey('profile-search')));
     expectCompactHeader(find.text('DISCOVER'));
@@ -210,7 +210,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Redline'), findsOneWidget);
     expect(find.text('Neon Drift'), findsNothing);
-    await tap(label('打开 Redline'));
+    await tap(label('Open Redline'));
     expect(
       tester.widget<Text>(find.byKey(const ValueKey('detail-title'))).data,
       'Redline',
@@ -255,9 +255,9 @@ void main() {
     await capture('profile-guest');
     await accountTap('profile-sign-in');
     await capture('auth-login');
-    await accountTap('auth-switch');
-    await accountEnter('auth-name', 'Alex Morgan');
     await accountEnter('auth-email', 'mumu@example.com');
+    await accountTap('auth-submit');
+    await accountEnter('auth-name', 'Alex Morgan');
     await accountEnter('auth-password', 'demoPass123');
     await accountEnter('auth-confirm', 'demoPass123');
     await accountTap('auth-submit');

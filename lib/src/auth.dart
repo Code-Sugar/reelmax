@@ -1,13 +1,53 @@
 import 'package:flutter/material.dart';
 import 'account_state.dart';
+import 'api.dart';
 import 'account_ui.dart';
 import 'design.dart';
+import 'google_profile.dart';
 import 'localization.dart';
 
-enum _AuthMode { login, register, recover, reset, resetDone }
+enum _AuthMode {
+  email,
+  login,
+  register,
+  recover,
+  reset,
+  resetDone,
+  requestSetup,
+  setPassword,
+}
+
+final _loginDrawers = <NavigatorState, Future<void>>{};
+
+Future<bool> requireAccount(BuildContext context) async {
+  final store = AccountScope.of(context);
+  await store.initialize();
+  if (!context.mounted) return false;
+  if (!store.signedIn) {
+    await showLoginDrawer(context);
+  }
+  return context.mounted && store.signedIn;
+}
+
+Future<void> showLoginDrawer(BuildContext context) {
+  final navigator = Navigator.of(context);
+  final existing = _loginDrawers[navigator];
+  if (existing != null) return existing;
+  FocusManager.instance.primaryFocus?.unfocus();
+  final drawer =
+      showReelSheet<void>(
+        context,
+        (_) => const AuthPage(drawer: true),
+      ).whenComplete(() {
+        _loginDrawers.remove(navigator);
+      });
+  _loginDrawers[navigator] = drawer;
+  return drawer;
+}
 
 class AuthPage extends StatefulWidget {
-  const AuthPage({super.key});
+  const AuthPage({super.key, this.drawer = false});
+  final bool drawer;
   @override
   State<AuthPage> createState() => _AuthPageState();
 }
@@ -18,9 +58,16 @@ class _AuthPageState extends State<AuthPage> {
   final name = TextEditingController(),
       confirm = TextEditingController(),
       code = TextEditingController();
-  _AuthMode mode = _AuthMode.login;
-  bool obscure = true, busy = false;
+  _AuthMode mode = _AuthMode.email;
+  String? _checkedEmail;
+  bool obscure = true, busy = false, googleBusy = false;
+  bool resending = false, codeResent = false;
   String? error;
+
+  bool get requestingCode =>
+      mode == _AuthMode.recover || mode == _AuthMode.requestSetup;
+  bool get enteringCode =>
+      mode == _AuthMode.reset || mode == _AuthMode.setPassword;
 
   @override
   void dispose() {
@@ -36,50 +83,136 @@ class _AuthPageState extends State<AuthPage> {
     setState(() {
       mode = value;
       error = null;
-      password.clear();
-      confirm.clear();
-      code.clear();
+      _clearSecrets();
     });
+  }
+
+  void _clearSecrets() {
+    password.clear();
+    confirm.clear();
+    code.clear();
+    codeResent = false;
+    obscure = true;
+  }
+
+  void _backStep() {
+    switchMode(switch (mode) {
+      _AuthMode.setPassword => _AuthMode.requestSetup,
+      _AuthMode.reset => _AuthMode.recover,
+      // An edited recovery address must go through the email check first.
+      _AuthMode.recover when email.text.trim() == _checkedEmail =>
+        _AuthMode.login,
+      _ => _AuthMode.email,
+    });
+  }
+
+  Future<void> _resendCode() async {
+    if (busy || !enteringCode) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      busy = resending = true;
+      codeResent = false;
+      error = null;
+    });
+    try {
+      await AccountScope.of(context).sendCode(email.text);
+      if (!mounted) return;
+      code.clear();
+      setState(() => codeResent = true);
+    } catch (e) {
+      if (mounted) setState(() => error = englishApiMessage('$e'));
+    } finally {
+      if (mounted) setState(() => busy = resending = false);
+    }
   }
 
   Future<void> submit() async {
     if (busy || !(form.currentState?.validate() ?? false)) return;
     final store = AccountScope.of(context);
-    if (store.live) {
+    if (mode == _AuthMode.email) {
       FocusManager.instance.primaryFocus?.unfocus();
       setState(() {
         busy = true;
         error = null;
       });
       try {
+        final address = email.text.trim();
+        final status = await store.checkEmailStatus(address);
+        if (!mounted) return;
+        setState(() {
+          _checkedEmail = address;
+          mode = switch (status) {
+            EmailAccountStatus.unregistered => _AuthMode.register,
+            EmailAccountStatus.registered => _AuthMode.login,
+            EmailAccountStatus.needsPassword => _AuthMode.requestSetup,
+          };
+          _clearSecrets();
+        });
+      } catch (e) {
+        if (mounted) setState(() => error = englishApiMessage('$e'));
+      } finally {
+        if (mounted) setState(() => busy = false);
+      }
+      return;
+    }
+    if (store.live) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      var passwordSet = false;
+      setState(() {
+        busy = true;
+        error = null;
+      });
+      try {
         await store.initialize();
-        if (mode == _AuthMode.recover) {
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+        if (requestingCode) {
           await store.sendCode(email.text);
           if (!mounted) return;
           setState(() {
-            busy = false;
-            mode = _AuthMode.reset;
+            mode = mode == _AuthMode.requestSetup
+                ? _AuthMode.setPassword
+                : _AuthMode.reset;
           });
-        } else if (mode == _AuthMode.reset) {
+          return;
+        }
+        if (enteringCode) {
           await store.resetPassword(email.text, code.text, password.text);
-          if (!mounted) return;
-          setState(() {
-            busy = false;
-            mode = _AuthMode.resetDone;
-            password.clear();
-            confirm.clear();
-          });
-        } else {
-          await store.loginEmail(
-            email.text,
-            password.text,
-            nickname: mode == _AuthMode.register ? name.text : null,
-            code: mode == _AuthMode.register ? code.text : null,
-          );
-          if (mounted) Navigator.of(context).pop();
+          if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+          if (mode == _AuthMode.reset) {
+            setState(() {
+              mode = _AuthMode.resetDone;
+              _clearSecrets();
+            });
+            return;
+          }
+          passwordSet = true;
+        }
+        await store.loginEmail(
+          email.text,
+          password.text,
+          nickname: mode == _AuthMode.register
+              ? (name.text.trim().isEmpty
+                    ? email.text.trim().split('@').first
+                    : name.text.trim())
+              : null,
+          code: mode == _AuthMode.register ? code.text : null,
+        );
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop();
         }
       } catch (e) {
-        if (mounted) setState(() => error = '$e');
+        if (!mounted) return;
+        setState(() {
+          final message = englishApiMessage('$e');
+          if (passwordSet) {
+            mode = _AuthMode.login;
+            _clearSecrets();
+            error =
+                'Your password was set. Sign in with your new password. $message';
+          } else {
+            error = message;
+          }
+        });
       } finally {
         if (mounted) setState(() => busy = false);
       }
@@ -120,6 +253,36 @@ class _AuthPageState extends State<AuthPage> {
   Future<void> social(String provider) async {
     if (busy) return;
     final store = AccountScope.of(context);
+    if (store.live && provider == 'Google' && supportsGoogleProfile) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() {
+        busy = googleBusy = true;
+        error = null;
+      });
+      try {
+        await store.initialize();
+        if (!mounted) return;
+        final profile = await requestGoogleProfile(store.api!.client);
+        if (!mounted ||
+            profile == null ||
+            ModalRoute.of(context)?.isCurrent != true) {
+          return;
+        }
+        await store.loginGoogle(profile);
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop();
+        }
+      } on ApiException catch (e) {
+        if (mounted) setState(() => error = e.toString());
+      } catch (_) {
+        if (mounted) {
+          setState(() => error = 'Google sign-in failed. Please try again.');
+        }
+      } finally {
+        if (mounted) setState(() => busy = googleBusy = false);
+      }
+      return;
+    }
     if (store.live) {
       setState(
         () => error = tr(
@@ -189,94 +352,61 @@ class _AuthPageState extends State<AuthPage> {
     TextEditingController controller, {
     bool secret = false,
     bool emailField = false,
-    bool numeric = false,
     String? hint,
     String? Function(String?)? validate,
-  }) => Padding(
-    padding: const EdgeInsets.only(bottom: 16),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: type(12, weight: 600, color: const Color(0xffb6c0bc)),
-        ),
-        const SizedBox(height: 8),
-        TextFormField(
-          key: ValueKey('auth-$id'),
-          controller: controller,
-          readOnly: busy,
-          validator: validate,
-          obscureText: secret && obscure,
-          autocorrect: !secret && !emailField,
-          enableSuggestions: !secret,
-          keyboardType: emailField
-              ? TextInputType.emailAddress
-              : numeric
-              ? TextInputType.number
-              : TextInputType.text,
-          textInputAction: TextInputAction.next,
-          style: type(15, height: 1.3),
-          scrollPadding: const EdgeInsets.all(90),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: const Color(0x08ffffff),
-            hintText: hint,
-            hintStyle: type(14, color: const Color(0xff828982)),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 17,
-              vertical: 15,
+  }) => accountFormField(
+    label,
+    controller,
+    fieldKey: ValueKey('auth-$id'),
+    readOnly: busy,
+    validate: validate,
+    hint: hint,
+    obscure: secret ? obscure : null,
+    keyboardType: emailField ? TextInputType.emailAddress : TextInputType.text,
+    suffixIcon: secret
+        ? IconButton(
+            tooltip: tr(
+              context,
+              obscure ? 'Show password' : 'Hide password',
+              obscure ? '显示密码' : '隐藏密码',
             ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0x24ffffff)),
+            onPressed: () => setState(() => obscure = !obscure),
+            icon: Icon(
+              obscure
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              color: accountMuted,
+              size: 19,
             ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0x24ffffff)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: accountMint),
-            ),
-            errorMaxLines: 2,
-            errorStyle: type(11, height: 1.3, color: const Color(0xffff9b9b)),
-            suffixIcon: secret
-                ? IconButton(
-                    tooltip: tr(
-                      context,
-                      obscure ? 'Show password' : 'Hide password',
-                      obscure ? '显示密码' : '隐藏密码',
-                    ),
-                    onPressed: () => setState(() => obscure = !obscure),
-                    icon: Icon(
-                      obscure
-                          ? Icons.visibility_off_outlined
-                          : Icons.visibility_outlined,
-                      color: accountMuted,
-                      size: 19,
-                    ),
-                  )
-                : null,
-          ),
-        ),
-      ],
-    ),
+          )
+        : null,
   );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: mode == _AuthMode.email,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _backStep();
+    },
+    child: _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final live = AccountScope.of(context).live;
     final registering = mode == _AuthMode.register;
-    final emailMode = mode == _AuthMode.login || registering;
+    final emailMode = mode == _AuthMode.email;
     final title = switch (mode) {
+      _AuthMode.email => 'Welcome to Reel Max.',
       _AuthMode.login => tr(context, 'Welcome back.', '欢迎回来。'),
       _AuthMode.register => tr(context, 'Create account', '创建账号'),
       _AuthMode.recover => tr(context, 'Forgot your password?', '忘记密码了？'),
+      _AuthMode.requestSetup => tr(context, 'Set up a password', '设置登录密码'),
+      _AuthMode.setPassword => tr(context, 'Choose a password', '设置密码'),
       _AuthMode.reset => tr(context, 'Set a new password.', '设置新密码。'),
       _AuthMode.resetDone => tr(context, 'All set.', '设置完成。'),
     };
     final subtitle = switch (mode) {
+      _AuthMode.email => 'Enter your email to sign in or create an account.',
       _AuthMode.login => tr(
         context,
         'Sign in and pick up where you left off.',
@@ -286,6 +416,16 @@ class _AuthPageState extends State<AuthPage> {
         context,
         'One account. A world of stories.',
         '一个账号，尽享万千故事。',
+      ),
+      _AuthMode.requestSetup => tr(
+        context,
+        'This account doesn’t have a password yet. We’ll send a code to verify your email.',
+        '此账号尚未设置密码。我们将发送验证码来验证你的邮箱。',
+      ),
+      _AuthMode.setPassword => tr(
+        context,
+        'Enter the code sent to ${email.text.trim()} and set a password to sign in.',
+        '请输入发送到 ${email.text.trim()} 的验证码，设置密码后即可登录。',
       ),
       _AuthMode.recover => tr(
         context,
@@ -309,245 +449,356 @@ class _AuthPageState extends State<AuthPage> {
         live ? '密码已重置，请使用新密码登录。' : '密码重置演示已完成，现在可以使用示例资料体验登录。',
       ),
     };
-    return AccountFrame(
-      title: 'Reel Max',
-      scrollKey: const ValueKey('auth-scroll'),
-      children: [
-        if (mode == _AuthMode.login)
-          CinemaBanner(
-            title: title,
-            label: tr(context, 'YOUR NEXT CHAPTER', '精彩待续'),
-            height: 148,
-            foregroundPoster: 'history-fashion.png',
-            backgroundPoster: 'history-crowd.png',
-          )
-        else ...[
-          const SizedBox(height: 12),
-          Text(title, style: type(26, weight: 650, spacing: -.7, height: 1.15)),
-        ],
-        const SizedBox(height: 14),
-        Text(subtitle, style: type(12, color: accountMuted, height: 1.5)),
-        const SizedBox(height: 22),
-        if (emailMode) ...[
-          Row(
-            children: [
-              for (final provider in ['Google', 'Facebook']) ...[
-                if (provider == 'Facebook') const SizedBox(width: 12),
-                Expanded(
-                  child: Pressable(
-                    key: ValueKey('auth-${provider.toLowerCase()}'),
-                    label: 'Continue with $provider',
-                    onTap: () => social(provider),
-                    child: Glass(
-                      height: 44,
-                      variant: GlassVariant.filter,
-                      borderOpacity: .27,
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
+    final submitText = switch (mode) {
+      _AuthMode.email => 'Continue',
+      _AuthMode.login => tr(context, 'Sign in', '登录'),
+      _AuthMode.register => tr(context, 'Create account', '注册账号'),
+      _AuthMode.requestSetup => tr(context, 'Send verification code', '发送验证码'),
+      _AuthMode.setPassword => tr(
+        context,
+        'Set password and sign in',
+        '设置密码并登录',
+      ),
+      _AuthMode.recover => tr(
+        context,
+        live ? 'Send reset code' : 'Preview reset code',
+        live ? '发送验证码' : '获取演示验证码',
+      ),
+      _AuthMode.reset => tr(context, 'Reset password', '重置密码'),
+      _AuthMode.resetDone => tr(context, 'Back to sign in', '返回登录'),
+    };
+    final children = <Widget>[
+      if (mode == _AuthMode.email && !widget.drawer)
+        CinemaBanner(
+          title: title,
+          label: tr(context, 'YOUR NEXT CHAPTER', '精彩待续'),
+          height: 148,
+          foregroundPoster: 'history-fashion.png',
+          backgroundPoster: 'history-crowd.png',
+        )
+      else ...[
+        const SizedBox(height: 12),
+        Text(title, style: type(26, weight: 650, spacing: -.7, height: 1.15)),
+      ],
+      const SizedBox(height: 14),
+      Text(subtitle, style: type(12, color: accountMuted, height: 1.5)),
+      const SizedBox(height: 22),
+      if (emailMode) ...[
+        Row(
+          children: [
+            for (final provider in ['Google', 'Facebook']) ...[
+              if (provider == 'Facebook') const SizedBox(width: 12),
+              Expanded(
+                child: Pressable(
+                  key: ValueKey('auth-${provider.toLowerCase()}'),
+                  label: 'Continue with $provider',
+                  onTap: busy ? null : () => social(provider),
+                  child: Glass(
+                    height: 44,
+                    variant: GlassVariant.filter,
+                    borderOpacity: .27,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (provider == 'Google' && googleBusy)
+                          const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: ink,
+                            ),
+                          )
+                        else
                           Glyph(provider.toLowerCase(), size: 18),
-                          const SizedBox(width: 9),
-                          Text(provider, style: type(13, weight: 500)),
-                        ],
-                      ),
+                        const SizedBox(width: 9),
+                        Text(provider, style: type(13, weight: 500)),
+                      ],
                     ),
                   ),
                 ),
-              ],
+              ),
+            ],
+          ],
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 18),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Divider(height: 1, color: Color(0x18ffffff)),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  tr(context, 'or use email', '或使用邮箱'),
+                  style: type(10, color: accountMuted),
+                ),
+              ),
+              const Expanded(
+                child: Divider(height: 1, color: Color(0x18ffffff)),
+              ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 18),
-            child: Row(
-              children: [
-                const Expanded(
-                  child: Divider(height: 1, color: Color(0x18ffffff)),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    tr(context, 'or use email', '或使用邮箱'),
-                    style: type(10, color: accountMuted),
-                  ),
-                ),
-                const Expanded(
-                  child: Divider(height: 1, color: Color(0x18ffffff)),
-                ),
-              ],
-            ),
-          ),
-        ],
-        if (mode != _AuthMode.resetDone)
-          Form(
-            key: form,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (registering)
-                  field(
-                    'name',
-                    tr(context, 'Name', '昵称'),
-                    name,
-                    hint: 'Alex Morgan',
-                    validate: (v) => (v?.trim().length ?? 0) < 2
-                        ? tr(
-                            context,
-                            'Enter at least 2 characters.',
-                            '请至少输入 2 个字符。',
-                          )
-                        : null,
-                  ),
-                if (mode != _AuthMode.reset)
-                  field(
-                    'email',
-                    tr(context, 'Email address', '邮箱地址'),
-                    email,
-                    emailField: true,
-                    hint: 'alex@example.com',
-                    validate: (v) =>
-                        !RegExp(
-                          r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                        ).hasMatch(v?.trim() ?? '')
-                        ? tr(
-                            context,
-                            'Enter a valid email address.',
-                            '请输入有效的邮箱地址。',
-                          )
-                        : null,
-                  ),
-                if (mode == _AuthMode.reset)
-                  field(
-                    'code',
-                    tr(context, 'Verification code', '验证码'),
-                    code,
-                    numeric: true,
-                    hint: live ? null : '123456',
-                    validate: (v) => live
-                        ? ((v?.trim().isEmpty ?? true)
-                              ? tr(
-                                  context,
-                                  'Enter the verification code.',
-                                  '请输入验证码。',
-                                )
-                              : null)
-                        : v != '123456'
-                        ? tr(
-                            context,
-                            'Use the demo code 123456.',
-                            '请输入演示验证码 123456。',
-                          )
-                        : null,
-                  ),
-                if (mode != _AuthMode.recover)
-                  field(
-                    'password',
-                    tr(
-                      context,
-                      mode == _AuthMode.reset ? 'New password' : 'Password',
-                      mode == _AuthMode.reset ? '新密码' : '密码',
-                    ),
-                    password,
-                    secret: true,
-                    hint: tr(context, '8 or more characters', '至少 8 个字符'),
-                    validate: (v) => (v?.length ?? 0) < 8
-                        ? tr(
-                            context,
-                            'Use at least 8 characters.',
-                            '密码至少需要 8 个字符。',
-                          )
-                        : null,
-                  ),
-                if (registering || mode == _AuthMode.reset)
-                  field(
-                    'confirm',
-                    tr(context, 'Confirm password', '确认密码'),
-                    confirm,
-                    secret: true,
-                    validate: (v) => v != password.text
-                        ? tr(
-                            context,
-                            'The passwords do not match.',
-                            '两次输入的密码不一致。',
-                          )
-                        : null,
-                  ),
-                if (mode == _AuthMode.login)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      key: const ValueKey('auth-forgot'),
-                      onPressed: () => switchMode(_AuthMode.recover),
-                      child: Text(
-                        tr(context, 'Forgot password?', '忘记密码？'),
-                        style: type(12, color: accountMint),
-                      ),
-                    ),
-                  ),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: Text(
-                      error!,
-                      style: type(
-                        12,
-                        color: const Color(0xffff9b9b),
-                        height: 1.4,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 6),
-                AccountButton(
-                  key: const ValueKey('auth-submit'),
-                  busy: busy,
-                  onTap: submit,
-                  text: tr(
-                    context,
-                    registering
-                        ? 'Create account'
-                        : mode == _AuthMode.login
-                        ? 'Sign in'
-                        : mode == _AuthMode.recover
-                        ? (live ? 'Send reset code' : 'Preview reset code')
-                        : 'Reset password',
-                    registering
-                        ? '注册账号'
-                        : mode == _AuthMode.login
-                        ? '登录'
-                        : mode == _AuthMode.recover
-                        ? (live ? '发送验证码' : '获取演示验证码')
-                        : '重置密码',
-                  ),
-                ),
-              ],
-            ),
-          ),
-        if (mode == _AuthMode.resetDone)
-          AccountButton(
-            key: const ValueKey('auth-reset-done'),
-            text: tr(context, 'Back to sign in', '返回登录'),
-            onTap: () => switchMode(_AuthMode.login),
-          ),
-        if (emailMode)
-          Center(
-            child: TextButton(
-              key: const ValueKey('auth-switch'),
-              onPressed: () => switchMode(
-                registering ? _AuthMode.login : _AuthMode.register,
-              ),
-              child: Text(
-                tr(
-                  context,
-                  registering
-                      ? 'Already have an account? Sign in'
-                      : 'New here? Create an account',
-                  registering ? '已有账号？立即登录' : '还没有账号？立即注册',
-                ),
-                style: type(12, color: accountMint, height: 1.4),
-              ),
-            ),
-          ),
-        demoNote(context),
+        ),
       ],
+      if (mode != _AuthMode.resetDone)
+        Form(
+          key: form,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (registering)
+                field('name', 'Name (optional)', name, hint: 'Alex Morgan'),
+              if (mode == _AuthMode.login ||
+                  registering ||
+                  mode == _AuthMode.requestSetup)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          email.text.trim(),
+                          style: type(13, weight: 550),
+                        ),
+                      ),
+                      TextButton(
+                        key: const ValueKey('auth-change-email'),
+                        onPressed: busy
+                            ? null
+                            : () => switchMode(_AuthMode.email),
+                        child: const Text('Change'),
+                      ),
+                    ],
+                  ),
+                ),
+              if (emailMode || mode == _AuthMode.recover)
+                field(
+                  'email',
+                  tr(context, 'Email address', '邮箱地址'),
+                  email,
+                  emailField: true,
+                  hint: 'alex@example.com',
+                  validate: (v) =>
+                      !RegExp(
+                        r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
+                      ).hasMatch(v?.trim() ?? '')
+                      ? tr(
+                          context,
+                          'Enter a valid email address.',
+                          '请输入有效的邮箱地址。',
+                        )
+                      : null,
+                ),
+              if (enteringCode)
+                accountCodeField(
+                  code,
+                  fieldKey: const ValueKey('auth-code'),
+                  readOnly: busy,
+                  sending: resending,
+                  onSend: live ? _resendCode : null,
+                  hint: live ? null : '123456',
+                  onChanged: (_) {
+                    if (codeResent) setState(() => codeResent = false);
+                  },
+                  validate: (v) => live
+                      ? ((v?.trim().isEmpty ?? true)
+                            ? tr(
+                                context,
+                                'Enter the verification code.',
+                                '请输入验证码。',
+                              )
+                            : null)
+                      : v != '123456'
+                      ? tr(
+                          context,
+                          'Use the demo code 123456.',
+                          '请输入演示验证码 123456。',
+                        )
+                      : null,
+                ),
+              if (codeResent)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      tr(
+                        context,
+                        'Code sent. Check your inbox.',
+                        '验证码已发送，请查收邮件。',
+                      ),
+                      style: type(12, color: accountMint, height: 1.4),
+                    ),
+                  ),
+                ),
+              if (!requestingCode && !emailMode)
+                field(
+                  'password',
+                  tr(
+                    context,
+                    enteringCode ? 'New password' : 'Password',
+                    enteringCode ? '新密码' : '密码',
+                  ),
+                  password,
+                  secret: true,
+                  hint: tr(context, '8 or more characters', '至少 8 个字符'),
+                  validate: (v) => (v?.length ?? 0) < 8
+                      ? tr(
+                          context,
+                          'Use at least 8 characters.',
+                          '密码至少需要 8 个字符。',
+                        )
+                      : null,
+                ),
+              if (registering || enteringCode)
+                field(
+                  'confirm',
+                  tr(context, 'Confirm password', '确认密码'),
+                  confirm,
+                  secret: true,
+                  validate: (v) => v != password.text
+                      ? tr(
+                          context,
+                          'The passwords do not match.',
+                          '两次输入的密码不一致。',
+                        )
+                      : null,
+                ),
+              if (mode == _AuthMode.login)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const ValueKey('auth-forgot'),
+                    onPressed: () => switchMode(_AuthMode.recover),
+                    child: Text(
+                      tr(context, 'Forgot password?', '忘记密码？'),
+                      style: type(12, color: accountMint),
+                    ),
+                  ),
+                ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Text(
+                    error!,
+                    style: type(
+                      12,
+                      color: const Color(0xffff9b9b),
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 6),
+              AccountButton(
+                key: const ValueKey('auth-submit'),
+                busy: busy && !googleBusy && !resending,
+                onTap: googleBusy || resending ? null : submit,
+                text: submitText,
+              ),
+            ],
+          ),
+        ),
+      if (mode == _AuthMode.resetDone)
+        AccountButton(
+          key: const ValueKey('auth-reset-done'),
+          text: submitText,
+          onTap: () => switchMode(_AuthMode.email),
+        ),
+      if (mode == _AuthMode.login || registering)
+        Center(
+          child: TextButton(
+            key: const ValueKey('auth-switch'),
+            onPressed: busy ? null : () => switchMode(_AuthMode.email),
+            child: Text(
+              tr(context, 'Use a different email'),
+              style: type(12, color: accountMint, height: 1.4),
+            ),
+          ),
+        ),
+      demoNote(context),
+    ];
+    if (!widget.drawer) {
+      return AccountFrame(
+        title: 'Reel Max',
+        scrollKey: const ValueKey('auth-scroll'),
+        children: children,
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: Container(
+        key: const ValueKey('login-drawer'),
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .88,
+        ),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          border: Border.all(color: const Color(0x26ffffff)),
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xff222b26), Color(0xff101513)],
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 10, bottom: 12),
+                width: 34,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0x66ffffff),
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Row(
+                  children: [
+                    if (mode != _AuthMode.email) ...[
+                      CircleControl(
+                        label: tr(context, 'Back', '返回'),
+                        size: 34,
+                        onTap: busy ? null : _backStep,
+                        child: const Icon(Icons.chevron_left_rounded, size: 21),
+                      ),
+                      const SizedBox(width: 12),
+                    ],
+                    Expanded(
+                      child: Text(
+                        'Reel Max',
+                        style: type(22, weight: 800, slant: -8, spacing: -.8),
+                      ),
+                    ),
+                    CircleControl(
+                      label: tr(context, 'Close', '关闭'),
+                      size: 34,
+                      onTap: () => Navigator.of(context).pop(),
+                      child: const Icon(Icons.close_rounded, size: 19),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: SingleChildScrollView(
+                  key: const ValueKey('auth-scroll'),
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: children,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

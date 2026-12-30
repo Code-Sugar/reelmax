@@ -5,19 +5,24 @@
 package io.flutter.plugins.videoplayer;
 
 import android.content.Context;
+import android.os.Build;
 import android.util.LongSparseArray;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
+import androidx.media3.common.C;
+import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import io.flutter.FlutterInjector;
 import io.flutter.Log;
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.BinaryMessenger;
+import io.flutter.plugin.common.MethodChannel;
 import io.flutter.plugins.videoplayer.platformview.PlatformVideoViewFactory;
 import io.flutter.plugins.videoplayer.platformview.PlatformViewVideoPlayer;
 import io.flutter.plugins.videoplayer.texture.TextureVideoPlayer;
 import io.flutter.view.TextureRegistry;
+import java.util.concurrent.CountDownLatch;
 
 /** Android platform implementation of the VideoPlayerPlugin. */
 public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
@@ -26,6 +31,9 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
   private FlutterState flutterState;
   private final VideoPlayerOptions sharedOptions = new VideoPlayerOptions();
   private long nextPlayerIdentifier = 1;
+  @Nullable private CountDownLatch foregroundReady;
+  @Nullable private CountDownLatch nextSelected;
+  @Nullable private HlsSegmentSource.SegmentCache segments;
 
   /** Register this with the v2 embedding for the plugin to respond to lifecycle callbacks. */
   public VideoPlayerPlugin() {}
@@ -33,6 +41,7 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
   @Override
   public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
     final FlutterInjector injector = FlutterInjector.instance();
+    injector.executorService().execute(HttpVideoAsset::hlsClient);
     this.flutterState =
         new FlutterState(
             binding.getApplicationContext(),
@@ -64,6 +73,8 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
       videoPlayers.valueAt(i).dispose();
     }
     videoPlayers.clear();
+    segments = null;
+    foregroundReady = nextSelected = null;
   }
 
   public void onDestroy() {
@@ -94,18 +105,46 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
             videoAsset,
             sharedOptions);
 
-    registerPlayerInstance(videoPlayer, id);
+    registerPlayerInstance(videoPlayer, id, null);
     return id;
+  }
+
+  static boolean useSurfaceTexture(int sdk, String primaryAbi) {
+    // Avoid ImageReader output backpressure on x86. Flutter already uses GL below API 29.
+    return sdk >= Build.VERSION_CODES.Q && primaryAbi.startsWith("x86");
   }
 
   @OptIn(markerClass = UnstableApi.class)
   @Override
   public @NonNull TexturePlayerIds createForTextureView(@NonNull CreationOptions options) {
     final VideoAsset videoAsset = videoAssetWithOptions(options);
+    if (videoAsset instanceof HttpVideoAsset http && http.pausedTransfer != null) {
+      HlsSegmentSource.Window window = http.pausedTransfer.window;
+      if (http.cacheScope != null && !http.cacheScope.isEmpty()) {
+        if (segments == null || !segments.scope.equals(http.cacheScope)) {
+          segments = new HlsSegmentSource.SegmentCache(http.cacheScope);
+          foregroundReady = nextSelected = null;
+        }
+        window.cache = segments;
+      }
+      if (http.preload) {
+        window.distant = http.distant;
+        // A prepared second episode does not mean the viewer has left the first.
+        window.foreground = http.distant && nextSelected != null ? nextSelected : foregroundReady;
+        if (!http.distant) nextSelected = window.selected;
+      } else {
+        foregroundReady = window.ready;
+        nextSelected = null;
+      }
+    }
 
     long id = nextPlayerIdentifier++;
     final String streamInstance = Long.toString(id);
-    TextureRegistry.SurfaceProducer handle = flutterState.textureRegistry.createSurfaceProducer();
+    TextureRegistry registry = flutterState.textureRegistry;
+    TextureRegistry.TextureEntry handle =
+        useSurfaceTexture(Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS[0])
+            ? registry.createSurfaceTexture()
+            : registry.createSurfaceProducer();
     VideoPlayer videoPlayer =
         TextureVideoPlayer.create(
             flutterState.applicationContext,
@@ -114,7 +153,8 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
             videoAsset,
             sharedOptions);
 
-    registerPlayerInstance(videoPlayer, id);
+    registerPlayerInstance(videoPlayer, id,
+        videoAsset instanceof HttpVideoAsset http ? http.pausedTransfer : null);
     return new TexturePlayerIds(id, handle.id());
   }
 
@@ -145,14 +185,59 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
     }
   }
 
-  private void registerPlayerInstance(VideoPlayer player, long id) {
+  @OptIn(markerClass = UnstableApi.class)
+  private void registerPlayerInstance(
+      VideoPlayer player, long id, @Nullable HttpVideoAsset.PausedTransfer transfer) {
+    if (transfer != null) player.getExoPlayer().addListener(transfer);
     // Set up the instance-specific API handler, and make sure it is removed when the player is
     // disposed.
     BinaryMessenger messenger = flutterState.binaryMessenger;
     final String channelSuffix = Long.toString(id);
     VideoPlayerInstanceApi.Companion.setUp(messenger, player, channelSuffix);
+    MethodChannel quality = new MethodChannel(messenger, "reelmax/video_quality/" + id);
+    quality.setMethodCallHandler(
+        (call, result) -> {
+          if (call.method.equals("previewTiming") && player instanceof TextureVideoPlayer preview) {
+            result.success(preview.previewTiming());
+          } else if (call.method.equals("park")) {
+            if (transfer != null && !player.exoPlayer.getPlayWhenReady()) {
+              boolean started = player.exoPlayer.getCurrentPosition() > 0;
+              transfer.park(started && player.exoPlayer.getPlaybackState() == Player.STATE_BUFFERING,
+                  started ? player.exoPlayer.getTotalBufferedDuration() : C.TIME_UNSET);
+            }
+            result.success(null);
+          } else if (call.method.equals("resumeTransfer")) {
+            if (transfer != null) transfer.resume();
+            result.success(null);
+          } else if (!(player.trackSelector instanceof ReelMaxTrackSelector selector)) {
+            result.notImplemented();
+          } else if (call.method.equals("variants")) {
+            result.success(selector.variants(player.exoPlayer.getCurrentManifest()));
+          } else if (call.method.equals("select") || call.method.equals("preselect")) {
+            boolean selected =
+                selector.select(player.exoPlayer.getCurrentManifest(), (String) call.arguments);
+            // Only refresh an unused neighbour. Never flush the current episode's buffer.
+            if (selected
+                && call.method.equals("preselect")
+                && !player.exoPlayer.getPlayWhenReady()
+                && player.exoPlayer.getCurrentPosition() == 0) {
+              player.exoPlayer.stop();
+              player.exoPlayer.prepare();
+            }
+            result.success(selected);
+          } else {
+            result.notImplemented();
+          }
+        });
     player.setDisposeHandler(
-        () -> VideoPlayerInstanceApi.Companion.setUp(messenger, null, channelSuffix));
+        () -> {
+          if (transfer != null) {
+            transfer.window.release();
+            transfer.resume();
+          }
+          quality.setMethodCallHandler(null);
+          VideoPlayerInstanceApi.Companion.setUp(messenger, null, channelSuffix);
+        });
 
     videoPlayers.put(id, player);
   }
@@ -178,6 +263,10 @@ public class VideoPlayerPlugin implements FlutterPlugin, AndroidVideoPlayerApi {
     VideoPlayer player = getPlayer(playerId);
     player.dispose();
     videoPlayers.remove(playerId);
+    if (videoPlayers.size() == 0) {
+      segments = null;
+      foregroundReady = nextSelected = null;
+    }
   }
 
   @Override

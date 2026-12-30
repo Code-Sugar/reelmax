@@ -7,6 +7,8 @@ package io.flutter.plugins.videoplayer.texture;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.media3.common.Format;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.exoplayer.ExoPlayer;
 import io.flutter.plugins.videoplayer.ExoPlayerEventListener;
@@ -22,6 +24,21 @@ public final class TextureExoPlayerEventListener extends ExoPlayerEventListener 
       boolean surfaceProducerHandlesCropAndRotation) {
     super(exoPlayer, events);
     this.surfaceProducerHandlesCropAndRotation = surfaceProducerHandlesCropAndRotation;
+  }
+
+  @Override
+  @OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
+  public void onRenderedFirstFrame() {
+    // A resumed texture can be displayed while Media3 is still filling its startup buffer.
+    MediaItem item = exoPlayer.getCurrentMediaItem();
+    if (item != null && item.localConfiguration != null
+        && item.localConfiguration.tag instanceof Long startMs && startMs > 0
+        && exoPlayer.getPlaybackState() == Player.STATE_BUFFERING
+        && exoPlayer.getCurrentPosition() >= startMs && exoPlayer.getDuration() > startMs
+        && exoPlayer.getVideoSize().width > 0 && exoPlayer.getVideoSize().height > 0
+        && (surfaceProducerHandlesCropAndRotation || exoPlayer.getVideoFormat() != null)) {
+      initializeOnce(true);
+    }
   }
 
   @Override

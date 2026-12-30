@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'design.dart';
@@ -20,90 +21,101 @@ class PlayerPanel extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-    child: BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * .8,
+  Widget build(BuildContext context) {
+    final slide = ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: AnimatedBuilder(
+        animation: slide,
+        builder: (_, child) => BackdropFilter(
+          // The 95–98% opaque gradient masks fine detail while sliding.
+          enabled: !slide.isAnimating,
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: TransitionSnapshot(active: slide.isAnimating, child: child!),
         ),
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border.all(color: const Color(0x26ffffff)),
-          gradient: const LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color(0xf2272a2d), Color(0xfa111315)],
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .8,
           ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                margin: const EdgeInsets.only(top: 10, bottom: 22),
-                width: 34,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: const Color(0x66ffffff),
-                  borderRadius: BorderRadius.circular(99),
+          decoration: BoxDecoration(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border.all(color: const Color(0x26ffffff)),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xf2272a2d), Color(0xfa111315)],
+            ),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  margin: const EdgeInsets.only(top: 10, bottom: 22),
+                  width: 34,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: const Color(0x66ffffff),
+                    borderRadius: BorderRadius.circular(99),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tr(context, title),
-                            style: type(25, weight: 750, spacing: -.6),
-                          ),
-                          const SizedBox(height: 9),
-                          Text(
-                            tr(context, subtitle),
-                            style: type(12, color: const Color(0xffa7aaae)),
-                          ),
-                        ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              tr(context, title),
+                              style: type(25, weight: 750, spacing: -.6),
+                            ),
+                            const SizedBox(height: 9),
+                            Text(
+                              tr(context, subtitle),
+                              style: type(12, color: const Color(0xffa7aaae)),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    CircleControl(
-                      label: '关闭$title',
-                      size: 34,
-                      onTap: () => Navigator.of(context).pop(),
-                      child: const Icon(Icons.close_rounded, size: 19),
-                    ),
-                  ],
+                      CircleControl(
+                        label: 'Close $title',
+                        size: 34,
+                        onTap: () => Navigator.of(context).pop(),
+                        child: const Icon(Icons.close_rounded, size: 19),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 24),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-                  child: child,
+                const SizedBox(height: 24),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                    child: child,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class EpisodePanel extends StatefulWidget {
   const EpisodePanel({
     super.key,
     required this.current,
+    required this.wasPlaying,
     this.available = unlockedEpisodeCount,
     this.locks,
     this.allowLockedSelection = false,
   });
   final int current;
+  final bool wasPlaying;
   final int available;
   final List<bool>? locks;
   final bool allowLockedSelection;
@@ -156,7 +168,9 @@ class _EpisodePanelState extends State<EpisodePanel> {
                 : Colors.white;
             return Pressable(
               key: ValueKey('episode-option-$number'),
-              label: locked ? '第 $number 集，已锁定' : '播放第 $number 集',
+              label: locked
+                  ? 'Episode $number, locked'
+                  : 'Play episode $number',
               selected: selected,
               onTap: () {
                 if (locked && !widget.allowLockedSelection) {
@@ -196,11 +210,13 @@ class _EpisodePanelState extends State<EpisodePanel> {
                               color: color,
                             )
                           : selected
-                          ? Icon(
-                              Icons.equalizer_rounded,
-                              size: 13,
-                              color: color,
-                            )
+                          ? widget.wasPlaying
+                                ? _PlayingBars(color: color)
+                                : Icon(
+                                    Icons.pause_rounded,
+                                    size: 14,
+                                    color: color,
+                                  )
                           : null,
                     ),
                   ],
@@ -250,16 +266,83 @@ class _EpisodePanelState extends State<EpisodePanel> {
   );
 }
 
+class _PlayingBars extends StatefulWidget {
+  const _PlayingBars({required this.color});
+  final Color color;
+
+  @override
+  State<_PlayingBars> createState() => _PlayingBarsState();
+}
+
+class _PlayingBarsState extends State<_PlayingBars>
+    with SingleTickerProviderStateMixin {
+  late final beat = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      beat.value = 0;
+    } else if (!beat.isAnimating) {
+      beat.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    beat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(
+      key: const ValueKey('episode-playing-bars'),
+      size: const Size(14, 12),
+      painter: _BarsPainter(beat, widget.color),
+    ),
+  );
+}
+
+class _BarsPainter extends CustomPainter {
+  _BarsPainter(this.beat, this.color) : super(repaint: beat);
+  final Animation<double> beat;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.3;
+    final phase = beat.value * 2 * math.pi;
+    for (var i = 0; i < 3; i++) {
+      final x = size.width / 2 + (i - 1) * 4.4;
+      final height = 5 + 3 * math.sin(phase * (i + 2) + i * 2.4 - 1);
+      canvas.drawLine(
+        Offset(x, size.height - 1.5),
+        Offset(x, size.height - 1.5 - height),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BarsPainter old) =>
+      old.color != color || old.beat != beat;
+}
+
 class QualityPanel extends StatelessWidget {
   const QualityPanel({
     super.key,
     required this.current,
     this.options = playerQualities,
-    this.available,
   });
   final String current;
   final List<String> options;
-  final Set<String>? available;
 
   @override
   Widget build(BuildContext context) => PlayerPanel(
@@ -273,11 +356,9 @@ class QualityPanel extends StatelessWidget {
           if (quality != options.first) const SizedBox(height: 10),
           Pressable(
             key: ValueKey('quality-option-$quality'),
-            label: '选择 $quality',
+            label: 'Select $quality',
             selected: quality == current,
-            onTap: available != null && !available!.contains(quality)
-                ? null
-                : () => Navigator.of(context).pop(quality),
+            onTap: () => Navigator.of(context).pop(quality),
             child: Container(
               height: 58,
               padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -294,16 +375,7 @@ class QualityPanel extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  Text(
-                    quality,
-                    style: type(
-                      19,
-                      weight: 650,
-                      color: available == null || available!.contains(quality)
-                          ? ink
-                          : const Color(0xff656a70),
-                    ),
-                  ),
+                  Text(quality, style: type(19, weight: 650)),
                   const Spacer(),
                   if (quality == current)
                     const Icon(Icons.check_circle_rounded, size: 23)

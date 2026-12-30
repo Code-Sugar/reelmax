@@ -151,14 +151,7 @@ class _PlayerPageState extends State<PlayerPage>
     try {
       if (ready.contains(episode)) await current.pause();
       if (!mounted) return null;
-      selection = await showModalBottomSheet<T>(
-        context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        backgroundColor: Colors.transparent,
-        barrierColor: Colors.black.withValues(alpha: .4),
-        builder: builder,
-      );
+      selection = await showReelSheet<T>(context, builder);
       return selection;
     } finally {
       if (mounted) {
@@ -177,9 +170,15 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   Future<void> openEpisodes() async {
+    final wasPlaying =
+        playing && ready.contains(episode) && current.value.isPlaying;
     final number = await showPanel<int>(
       _Panel.episodes,
-      (_) => EpisodePanel(current: episodeNumber, available: availableEpisodes),
+      (_) => EpisodePanel(
+        current: episodeNumber,
+        available: availableEpisodes,
+        wasPlaying: wasPlaying,
+      ),
     );
     if (mounted && number != null) await selectEpisode(number);
   }
@@ -309,7 +308,7 @@ class _PlayerPageState extends State<PlayerPage>
                         child: Align(
                           alignment: Alignment.centerLeft,
                           child: CircleControl(
-                            label: '返回详情页',
+                            label: 'Back to details',
                             size: 45,
                             onTap: () => Navigator.of(context).pop(),
                             child: const Glyph('detail-back', size: 26),
@@ -334,7 +333,7 @@ class _PlayerPageState extends State<PlayerPage>
                   opacity: playing ? 0 : 1,
                   duration: const Duration(milliseconds: 300),
                   child: Pressable(
-                    label: playing ? '暂停' : '播放',
+                    label: playing ? 'Pause' : 'Play',
                     onTap: togglePlay,
                     child: const SizedBox(
                       width: 70,
@@ -350,7 +349,10 @@ class _PlayerPageState extends State<PlayerPage>
                     radius: 20,
                     dark: true,
                     padding: const EdgeInsets.all(18),
-                    child: Text('视频暂时无法播放', style: type(14)),
+                    child: Text(
+                      'Video is currently unavailable',
+                      style: type(14),
+                    ),
                   ),
                 ),
               Positioned(
@@ -365,7 +367,7 @@ class _PlayerPageState extends State<PlayerPage>
                         '9m',
                         liked,
                         () => setState(() => liked = !liked),
-                        label: liked ? '取消喜欢' : '喜欢',
+                        label: liked ? 'Unlike' : 'Like',
                         red: liked,
                         feedback: true,
                       ),
@@ -376,7 +378,7 @@ class _PlayerPageState extends State<PlayerPage>
                         collected ? 'Saved' : 'Collect',
                         collected,
                         () => setState(() => collected = !collected),
-                        label: collected ? '取消收藏' : '收藏',
+                        label: collected ? 'Remove from collection' : 'Collect',
                         tint: collected ? collectionYellow : null,
                         feedback: true,
                       ),
@@ -387,7 +389,7 @@ class _PlayerPageState extends State<PlayerPage>
                         'List',
                         panel == _Panel.episodes,
                         openEpisodes,
-                        label: '剧集列表',
+                        label: 'Episodes',
                       ),
                       const SizedBox(height: 12),
                       _tool(
@@ -396,7 +398,7 @@ class _PlayerPageState extends State<PlayerPage>
                         quality,
                         panel == _Panel.quality,
                         openQuality,
-                        label: '清晰度 $quality',
+                        label: 'Quality $quality',
                         symbol: quality == '4K'
                             ? null
                             : SizedBox(
