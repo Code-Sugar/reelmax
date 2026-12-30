@@ -134,7 +134,8 @@ final class HttpVideoAsset extends VideoAsset {
       dataSourceFactory.setTransferListener(pausedTransfer);
       if (httpHeaders.isEmpty()) {
         HlsSegmentSource.Window window = pausedTransfer.window;
-        boolean start = scoped && !preload && initialQuality == null && assetUrl != null;
+        // Overlap preview handshakes without creating a shared segment cache.
+        boolean start = (scoped || mutedPreview) && !preload && initialQuality == null && assetUrl != null;
         if (start) {
           window.openInitial(dataSourceFactory, new DataSpec.Builder().setUri(assetUrl)
               .setFlags(DataSpec.FLAG_ALLOW_GZIP).build());
